@@ -136,8 +136,8 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
             let (name, source) = read(&file)?;
             let compiled = parse(&source).and_then(|program| vm::compile(&program));
             match compiled {
-                Ok(chunk) => {
-                    print!("{}", chunk.disassemble(&name, &source));
+                Ok(script) => {
+                    print!("{}", script.chunk.disassemble(&name, &source));
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(errors) => Ok(report(&errors, &source, &name, EXIT_DATA_ERROR)),
@@ -161,16 +161,15 @@ impl Session {
         match self {
             Session::Tree(interpreter) => interpreter.interpret(program).map_err(|e| vec![e]),
             Session::Vm(machine) => {
-                let chunk = vm::compile(program)?;
-                machine.run(&chunk).map_err(|e| vec![e])
+                let script = vm::compile(program)?;
+                machine.run(script).map_err(|e| vec![e])
             }
         }
     }
 }
 
-/// Read-eval-print loop. The engine lives across lines, so variables
-/// (and, with the tree engine, functions) defined on one line are usable
-/// on the next.
+/// Read-eval-print loop. The engine lives across lines, so variables and
+/// functions defined on one line are usable on the next.
 fn repl(engine: Engine) -> anyhow::Result<()> {
     let mut session = match engine {
         Engine::Tree => Session::Tree(tree::Interpreter::new(io::stdout())),

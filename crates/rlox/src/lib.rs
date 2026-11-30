@@ -59,8 +59,8 @@ pub fn run(source: &str, engine: Engine, out: &mut dyn Write) -> Result<(), RunE
             .interpret(&program)
             .map_err(RunError::Runtime),
         Engine::Vm => {
-            let chunk = vm::compile(&program).map_err(RunError::Compile)?;
-            vm::Vm::new(out).run(&chunk).map_err(RunError::Runtime)
+            let script = vm::compile(&program).map_err(RunError::Compile)?;
+            vm::Vm::new(out).run(script).map_err(RunError::Runtime)
         }
     }
 }

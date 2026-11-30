@@ -31,6 +31,7 @@ to study each step's diff next to its doc.
 | 6b | `rlox` | Recursive enums + `Box`, recursive descent, error recovery, desugaring, `match` vs Visitor | [06b-rlox-parser](docs/06b-rlox-parser.md) |
 | 6c | `rlox` | Tree-walking interpreter, `Rc` + `RefCell`, closures, `Result` as control flow, big stacks | [06c-rlox-tree-walker](docs/06c-rlox-tree-walker.md) |
 | 6d | `rlox` | Bytecode compiler + stack VM, `#[repr(u8)]`, backpatching, differential testing (NaN bug) | [06d-rlox-bytecode-vm](docs/06d-rlox-bytecode-vm.md) |
+| 6e | `rlox` | Call frames, closures via upvalues, `Rc<RefCell<_>>`, labelled loops, benchmarks vs CPython | [06e-rlox-closures-vm](docs/06e-rlox-closures-vm.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

@@ -1,39 +1,52 @@
 //! The compiler: AST → bytecode.
 //!
 //! The key difference from the tree-walker: **variables are resolved at
-//! compile time**. A local becomes a stack slot number (`GetLocal 2`), so
-//! at runtime there's no name lookup and no environment chain. Only
-//! globals are still looked up by name.
+//! compile time**. Each variable access becomes one of three instructions:
+//!
+//! ```text
+//! GetLocal slot     a local of the current function: an index into its stack window
+//! GetUpvalue index  a local of an *enclosing* function, captured by this closure
+//! GetGlobal name    anything else: looked up by name at run time
+//! ```
 //!
 //! ```text
 //! { var a = 1; var b = a + 2; print b; }
 //!
-//! Constant 0 '1'     stack: [a]          locals: a=slot 0
-//! GetLocal 0         stack: [a, a]
+//! Constant 0 '1'     stack: [a]          locals: a=slot 1 (slot 0 = the function itself)
+//! GetLocal 1         stack: [a, a]
 //! Constant 1 '2'     stack: [a, a, 2]
-//! Add                stack: [a, 3]       locals: a=0, b=1
-//! GetLocal 1         stack: [a, b, b]
+//! Add                stack: [a, 3]       locals: a=1, b=2
+//! GetLocal 2         stack: [a, b, b]
 //! Print              stack: [a, b]
 //! Pop                stack: [a]          end of block: pop the locals
 //! Pop                stack: []
 //! ```
+//!
+//! Functions nest, so the compiler keeps a **stack of per-function states**
+//! (`FnState`): compiling a `fun` pushes one, and finishing it pops it and
+//! produces a [`Function`].
 
 use std::rc::Rc;
 
 use super::chunk::{Chunk, OpCode};
-use super::value::Value;
-use crate::ast::{BinaryOp, Expr, ExprKind, Ident, Literal, LogicalOp, Stmt, UnaryOp};
+use super::value::{Function, Value};
+use crate::ast::{
+    BinaryOp, Expr, ExprKind, FunctionDecl, Ident, Literal, LogicalOp, Stmt, UnaryOp,
+};
 use crate::diagnostic::{Diagnostic, Span};
 
-/// Compile a whole program into one chunk.
-pub fn compile(program: &[Stmt]) -> Result<Chunk, Vec<Diagnostic>> {
-    let mut compiler = Compiler::default();
+/// Compile a whole program into the top-level "script" function.
+pub fn compile(program: &[Stmt]) -> Result<Rc<Function>, Vec<Diagnostic>> {
+    let mut compiler = Compiler {
+        states: vec![FnState::new("<script>".into(), 0)],
+        errors: Vec::new(),
+    };
     for stmt in program {
         compiler.statement(stmt);
     }
-    compiler.emit(OpCode::Return, Span::default());
+    let script = compiler.finish_function(Span::default());
     if compiler.errors.is_empty() {
-        Ok(compiler.chunk)
+        Ok(Rc::new(script))
     } else {
         Err(compiler.errors)
     }
@@ -43,33 +56,87 @@ pub fn compile(program: &[Stmt]) -> Result<Chunk, Vec<Diagnostic>> {
 struct Local {
     name: Rc<str>,
     depth: usize,
+    /// Captured by a closure: must be moved to the heap (closed) when it
+    /// goes out of scope, instead of just popped.
+    captured: bool,
 }
 
-#[derive(Debug, Default)]
-struct Compiler {
+/// How a closure finds one captured variable when it is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UpvalueRef {
+    /// `true`: a local slot of the directly enclosing function.
+    /// `false`: one of the enclosing function's own upvalues.
+    is_local: bool,
+    index: u8,
+}
+
+/// Everything the compiler tracks for one function being compiled.
+#[derive(Debug)]
+struct FnState {
+    name: Rc<str>,
+    arity: usize,
     chunk: Chunk,
-    /// Mirrors the runtime stack: `locals[i]` lives in stack slot `i`.
+    /// Mirrors this function's stack window: `locals[i]` is in slot `i`.
+    /// Slot 0 holds the function being called itself.
     locals: Vec<Local>,
+    upvalues: Vec<UpvalueRef>,
     scope_depth: usize,
+}
+
+impl FnState {
+    fn new(name: Rc<str>, scope_depth: usize) -> Self {
+        Self {
+            name,
+            arity: 0,
+            chunk: Chunk::default(),
+            locals: vec![Local {
+                name: "".into(), // unnamed: user code can't refer to it
+                depth: 0,
+                captured: false,
+            }],
+            upvalues: Vec::new(),
+            scope_depth,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Compiler {
+    /// `states.last()` is the function currently being compiled;
+    /// `states[0]` is the top-level script.
+    states: Vec<FnState>,
     errors: Vec<Diagnostic>,
 }
 
 impl Compiler {
+    fn state(&mut self) -> &mut FnState {
+        self.states
+            .last_mut()
+            .expect("there is always a script state")
+    }
+
+    fn chunk(&mut self) -> &mut Chunk {
+        &mut self.state().chunk
+    }
+
+    fn error(&mut self, message: &str, span: Span) {
+        self.errors.push(Diagnostic::new(message, span));
+    }
+
     // ───────────────────────── emitting ─────────────────────────
 
     fn emit(&mut self, op: OpCode, span: Span) {
-        self.chunk.write_op(op, span);
+        self.chunk().write_op(op, span);
     }
 
     fn emit_with_operand(&mut self, op: OpCode, operand: u8, span: Span) {
-        self.chunk.write_op(op, span);
-        self.chunk.write(operand, span);
+        self.chunk().write_op(op, span);
+        self.chunk().write(operand, span);
     }
 
     fn constant(&mut self, value: Value, span: Span) -> u8 {
-        self.chunk.add_constant(value).unwrap_or_else(|| {
-            self.errors
-                .push(Diagnostic::new("Too many constants in one chunk.", span));
+        self.chunk().add_constant(value).unwrap_or_else(|| {
+            self.error("Too many constants in one chunk.", span);
             0
         })
     }
@@ -82,80 +149,182 @@ impl Compiler {
     /// patch it once the target is known ("backpatching").
     fn emit_jump(&mut self, op: OpCode, span: Span) -> usize {
         self.emit(op, span);
-        self.chunk.write(0xff, span);
-        self.chunk.write(0xff, span);
-        self.chunk.code.len() - 2
+        self.chunk().write(0xff, span);
+        self.chunk().write(0xff, span);
+        self.chunk().code.len() - 2
     }
 
     fn patch_jump(&mut self, at: usize, span: Span) {
         // Distance from the byte after the operand to the current end.
-        let distance = self.chunk.code.len() - at - 2;
+        let distance = self.chunk().code.len() - at - 2;
         let Ok(distance) = u16::try_from(distance) else {
-            self.errors
-                .push(Diagnostic::new("Too much code to jump over.", span));
+            self.error("Too much code to jump over.", span);
             return;
         };
-        self.chunk.code[at..at + 2].copy_from_slice(&distance.to_be_bytes());
+        self.chunk().code[at..at + 2].copy_from_slice(&distance.to_be_bytes());
     }
 
     fn emit_loop(&mut self, loop_start: usize, span: Span) {
         self.emit(OpCode::Loop, span);
-        let distance = self.chunk.code.len() - loop_start + 2;
+        let distance = self.chunk().code.len() - loop_start + 2;
         let distance = u16::try_from(distance).unwrap_or_else(|_| {
-            self.errors
-                .push(Diagnostic::new("Loop body too large.", span));
+            self.error("Loop body too large.", span);
             0
         });
         for byte in distance.to_be_bytes() {
-            self.chunk.write(byte, span);
+            self.chunk().write(byte, span);
         }
     }
 
-    fn not_yet(&mut self, span: Span) {
-        self.errors.push(Diagnostic::new(
-            "Functions are not supported by the VM yet (step 6e).",
-            span,
-        ));
-    }
-
-    // ───────────────────────── scopes ─────────────────────────
+    // ───────────────────────── scopes and variables ─────────────────────────
 
     fn begin_scope(&mut self) {
-        self.scope_depth += 1;
+        self.state().scope_depth += 1;
     }
 
     fn end_scope(&mut self, span: Span) {
-        self.scope_depth -= 1;
-        while self
-            .locals
-            .last()
-            .is_some_and(|l| l.depth > self.scope_depth)
-        {
-            self.locals.pop();
-            self.emit(OpCode::Pop, span);
+        self.state().scope_depth -= 1;
+        loop {
+            let state = self.state();
+            let Some(local) = state.locals.last() else {
+                break;
+            };
+            if local.depth <= state.scope_depth {
+                break;
+            }
+            // A captured local moves into its upvalue; others just vanish.
+            let op = if local.captured {
+                OpCode::CloseUpvalue
+            } else {
+                OpCode::Pop
+            };
+            state.locals.pop();
+            self.emit(op, span);
         }
     }
 
     fn add_local(&mut self, name: &Ident) {
-        if self.locals.len() == usize::from(u8::MAX) + 1 {
-            self.errors.push(Diagnostic::new(
-                "Too many local variables in function.",
-                name.span,
-            ));
+        let state = self.state();
+        if state.locals.len() == usize::from(u8::MAX) + 1 {
+            self.error("Too many local variables in function.", name.span);
             return;
         }
-        self.locals.push(Local {
+        let depth = state.scope_depth;
+        state.locals.push(Local {
             name: Rc::clone(&name.name),
-            depth: self.scope_depth,
+            depth,
+            captured: false,
         });
     }
 
-    /// Search innermost-first, so shadowing works.
-    fn resolve_local(&self, name: &Ident) -> Option<u8> {
-        self.locals
+    /// Find `name` among the locals of function `level` (innermost scope
+    /// first, so shadowing works).
+    fn resolve_local(&self, level: usize, name: &Ident) -> Option<u8> {
+        self.states[level]
+            .locals
             .iter()
             .rposition(|local| local.name == name.name)
             .map(|slot| slot as u8)
+    }
+
+    /// Find `name` in an *enclosing* function and capture it.
+    ///
+    /// Recursive: if the variable is two functions out, the middle function
+    /// captures it too, and the inner one captures the middle one's upvalue.
+    /// Each link in the chain is one `UpvalueRef`.
+    fn resolve_upvalue(&mut self, level: usize, name: &Ident) -> Option<u8> {
+        if level == 0 {
+            return None; // the script has no enclosing function
+        }
+        if let Some(slot) = self.resolve_local(level - 1, name) {
+            self.states[level - 1].locals[usize::from(slot)].captured = true;
+            return Some(self.add_upvalue(
+                level,
+                UpvalueRef {
+                    is_local: true,
+                    index: slot,
+                },
+                name.span,
+            ));
+        }
+        let outer = self.resolve_upvalue(level - 1, name)?;
+        Some(self.add_upvalue(
+            level,
+            UpvalueRef {
+                is_local: false,
+                index: outer,
+            },
+            name.span,
+        ))
+    }
+
+    fn add_upvalue(&mut self, level: usize, upvalue: UpvalueRef, span: Span) -> u8 {
+        let upvalues = &mut self.states[level].upvalues;
+        if let Some(existing) = upvalues.iter().position(|u| *u == upvalue) {
+            return existing as u8; // capture each variable only once
+        }
+        if upvalues.len() == usize::from(u8::MAX) + 1 {
+            self.error("Too many closure variables in function.", span);
+            return 0;
+        }
+        upvalues.push(upvalue);
+        (upvalues.len() - 1) as u8
+    }
+
+    /// Emit a read or write of a variable: local, upvalue or global.
+    fn variable(&mut self, name: &Ident, set: bool, span: Span) {
+        let level = self.states.len() - 1;
+        let (get, put, operand) = if let Some(slot) = self.resolve_local(level, name) {
+            (OpCode::GetLocal, OpCode::SetLocal, slot)
+        } else if let Some(index) = self.resolve_upvalue(level, name) {
+            (OpCode::GetUpvalue, OpCode::SetUpvalue, index)
+        } else {
+            (
+                OpCode::GetGlobal,
+                OpCode::SetGlobal,
+                self.name_constant(name),
+            )
+        };
+        self.emit_with_operand(if set { put } else { get }, operand, span);
+    }
+
+    // ───────────────────────── functions ─────────────────────────
+
+    /// Compile a function body in a fresh `FnState`, then emit a `Closure`
+    /// instruction in the enclosing function that creates it at run time.
+    fn function(&mut self, decl: &FunctionDecl) {
+        self.states
+            .push(FnState::new(Rc::clone(&decl.name.name), 1));
+        self.state().arity = decl.params.len();
+        for param in &decl.params {
+            self.add_local(param);
+        }
+        for stmt in &decl.body {
+            self.statement(stmt);
+        }
+        let upvalues = self.state().upvalues.clone();
+        let function = self.finish_function(decl.name.span);
+
+        let span = decl.name.span;
+        let index = self.constant(Value::Function(Rc::new(function)), span);
+        self.emit_with_operand(OpCode::Closure, index, span);
+        for upvalue in upvalues {
+            self.chunk().write(u8::from(upvalue.is_local), span);
+            self.chunk().write(upvalue.index, span);
+        }
+    }
+
+    /// Add the implicit `return nil;` and pop the function's state.
+    fn finish_function(&mut self, span: Span) -> Function {
+        self.emit(OpCode::Nil, span);
+        self.emit(OpCode::Return, span);
+        let state = self.states.pop().expect("a function is being compiled");
+        Function {
+            name: state.name,
+            arity: state.arity,
+            chunk: state.chunk,
+            upvalue_count: state.upvalues.len(),
+        }
     }
 
     // ───────────────────────── statements ─────────────────────────
@@ -175,16 +344,27 @@ impl Compiler {
                     Some(expr) => self.expression(expr),
                     None => self.emit(OpCode::Nil, name.span),
                 }
-                if self.scope_depth == 0 {
-                    let index = self.name_constant(name);
-                    self.emit_with_operand(OpCode::DefineGlobal, index, name.span);
-                } else {
-                    // The value just computed is already on the stack, in
-                    // exactly the slot this local gets. Declaring the local
-                    // *after* compiling the initializer means `var a = a;`
-                    // reads the outer `a`, as in the tree-walker.
-                    self.add_local(name);
+                self.define(name);
+            }
+            Stmt::Function(decl) => {
+                // A local function is declared *before* its body is
+                // compiled, so the body can call itself recursively.
+                let global = self.state().scope_depth == 0;
+                if !global {
+                    self.add_local(&decl.name);
                 }
+                self.function(decl);
+                if global {
+                    let index = self.name_constant(&decl.name);
+                    self.emit_with_operand(OpCode::DefineGlobal, index, decl.name.span);
+                }
+            }
+            Stmt::Return { value, span } => {
+                match value {
+                    Some(expr) => self.expression(expr),
+                    None => self.emit(OpCode::Nil, *span),
+                }
+                self.emit(OpCode::Return, *span);
             }
             Stmt::Block(stmts) => {
                 self.begin_scope();
@@ -212,7 +392,7 @@ impl Compiler {
                 self.patch_jump(to_end, cond.span);
             }
             Stmt::While { cond, body } => {
-                let loop_start = self.chunk.code.len();
+                let loop_start = self.chunk().code.len();
                 self.expression(cond);
                 let to_exit = self.emit_jump(OpCode::JumpIfFalse, cond.span);
                 self.emit(OpCode::Pop, cond.span);
@@ -221,8 +401,19 @@ impl Compiler {
                 self.patch_jump(to_exit, cond.span);
                 self.emit(OpCode::Pop, cond.span);
             }
-            Stmt::Function(decl) => self.not_yet(decl.name.span),
-            Stmt::Return { span, .. } => self.not_yet(*span),
+        }
+    }
+
+    /// The value to store is on top of the stack.
+    fn define(&mut self, name: &Ident) {
+        if self.state().scope_depth == 0 {
+            let index = self.name_constant(name);
+            self.emit_with_operand(OpCode::DefineGlobal, index, name.span);
+        } else {
+            // The value is already on the stack, in exactly the slot this
+            // local gets. Declaring it *after* compiling the initializer
+            // means `var a = a;` reads the outer `a`, as in the tree-walker.
+            self.add_local(name);
         }
     }
 
@@ -245,22 +436,10 @@ impl Compiler {
                 }
             },
             ExprKind::Grouping(inner) => self.expression(inner),
-            ExprKind::Variable(name) => match self.resolve_local(name) {
-                Some(slot) => self.emit_with_operand(OpCode::GetLocal, slot, span),
-                None => {
-                    let index = self.name_constant(name);
-                    self.emit_with_operand(OpCode::GetGlobal, index, span);
-                }
-            },
+            ExprKind::Variable(name) => self.variable(name, false, span),
             ExprKind::Assign { target, value } => {
                 self.expression(value);
-                match self.resolve_local(target) {
-                    Some(slot) => self.emit_with_operand(OpCode::SetLocal, slot, span),
-                    None => {
-                        let index = self.name_constant(target);
-                        self.emit_with_operand(OpCode::SetGlobal, index, span);
-                    }
-                }
+                self.variable(target, true, span);
             }
             ExprKind::Unary { op, operand } => {
                 self.expression(operand);
@@ -315,7 +494,14 @@ impl Compiler {
                     }
                 }
             }
-            ExprKind::Call { .. } => self.not_yet(span),
+            ExprKind::Call { callee, args } => {
+                self.expression(callee);
+                for arg in args {
+                    self.expression(arg);
+                }
+                // The parser limits calls to 255 arguments.
+                self.emit_with_operand(OpCode::Call, args.len() as u8, span);
+            }
         }
     }
 }
@@ -337,8 +523,7 @@ mod tests {
     use super::*;
     use crate::parser::parse;
 
-    fn listing(src: &str) -> Vec<String> {
-        let chunk = compile(&parse(src).unwrap()).unwrap();
+    fn listing(chunk: &Chunk) -> Vec<String> {
         let mut ops = Vec::new();
         let mut offset = 0;
         while offset < chunk.code.len() {
@@ -350,10 +535,22 @@ mod tests {
         ops
     }
 
+    fn script(src: &str) -> Rc<Function> {
+        compile(&parse(src).unwrap()).unwrap()
+    }
+
+    /// The compiled function stored as constant `index` of `chunk`.
+    fn nested(chunk: &Chunk, index: usize) -> &Function {
+        match &chunk.constants[index] {
+            Value::Function(f) => f,
+            other => panic!("constant {index} is {other:?}"),
+        }
+    }
+
     #[test]
     fn expressions_compile_to_postfix() {
         assert_eq!(
-            listing("print 1 + 2 * 3;"),
+            listing(&script("print 1 + 2 * 3;").chunk),
             [
                 "Constant 0 '1'",
                 "Constant 1 '2'",
@@ -361,6 +558,7 @@ mod tests {
                 "Multiply",
                 "Add",
                 "Print",
+                "Nil",
                 "Return"
             ]
         );
@@ -369,17 +567,18 @@ mod tests {
     #[test]
     fn locals_are_stack_slots_and_globals_are_names() {
         assert_eq!(
-            listing("var g = 1; { var a = g; var b = a; b = 2; }"),
+            listing(&script("var g = 1; { var a = g; var b = a; b = 2; }").chunk),
             [
                 "Constant 0 '1'",
                 "DefineGlobal 1 'g'",
                 "GetGlobal 2 'g'",
-                "GetLocal 0",
+                "GetLocal 1", // slot 0 is the script itself
                 "Constant 3 '2'",
-                "SetLocal 1",
+                "SetLocal 2",
                 "Pop", // the assignment expression's value
                 "Pop", // b
                 "Pop", // a
+                "Nil",
                 "Return"
             ]
         );
@@ -388,7 +587,7 @@ mod tests {
     #[test]
     fn control_flow_uses_backpatched_jumps() {
         assert_eq!(
-            listing("while (true) print 1;"),
+            listing(&script("while (true) print 1;").chunk),
             [
                 "True",
                 "JumpIfFalse 1 -> 11",
@@ -397,15 +596,40 @@ mod tests {
                 "Print",
                 "Loop 8 -> 0",
                 "Pop",
+                "Nil",
                 "Return"
             ]
         );
     }
 
     #[test]
-    fn functions_are_rejected_for_now() {
-        let errors = compile(&parse("fun f() {} f();").unwrap()).unwrap_err();
-        assert_eq!(errors.len(), 2);
-        assert!(errors[0].message.contains("step 6e"));
+    fn closures_capture_through_upvalue_chains() {
+        let src = "fun outer() { var x = 1; fun middle() { fun inner() { return x; } return inner; } return middle; }";
+        let script = script(src);
+        let outer = nested(&script.chunk, 0);
+        // `x` is captured, so leaving `outer` must close it, not pop it...
+        // (Return closes all upvalues of the frame; no explicit op needed.)
+        let middle = nested(&outer.chunk, 1);
+        let inner = nested(&middle.chunk, 0);
+
+        // middle captures outer's local slot 1 (x); inner captures
+        // middle's upvalue 0. Two links in the chain.
+        assert_eq!(listing(&outer.chunk)[1], "Closure 1 <fn middle> [local 1]");
+        assert_eq!(
+            listing(&middle.chunk)[0],
+            "Closure 0 <fn inner> [upvalue 0]"
+        );
+        assert_eq!(listing(&inner.chunk)[0], "GetUpvalue 0");
+        assert_eq!((middle.upvalue_count, inner.upvalue_count), (1, 1));
+    }
+
+    #[test]
+    fn captured_block_locals_are_closed_at_scope_end() {
+        let ops = listing(&script("{ var a = 1; var b = 2; fun f() { return a; } }").chunk);
+        // Leaving the block: f (plain pop), b (plain pop), a (captured → close).
+        assert_eq!(
+            ops[ops.len() - 5..],
+            ["Pop", "Pop", "CloseUpvalue", "Nil", "Return"]
+        );
     }
 }

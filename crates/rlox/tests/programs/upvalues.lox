@@ -1,0 +1,65 @@
+// Edge cases that stress the VM's upvalues (open vs closed, sharing, chains).
+
+// A local function calling itself: its own name is captured as an upvalue.
+{
+  fun countdown(n) {
+    if (n == 0) return "liftoff";
+    return countdown(n - 1);
+  }
+  print countdown(3);          // expect: liftoff
+}
+
+// Parameters can be captured too.
+fun makeAdder(n) {
+  fun add(x) { return x + n; }
+  return add;
+}
+print makeAdder(10)(5);        // expect: 15
+
+// A closure assigns to a variable after its scope ended (closed upvalue).
+var setter;
+var getter;
+{
+  var hidden = "before";
+  fun set(v) { hidden = v; }
+  fun get() { return hidden; }
+  setter = set;
+  getter = get;
+}
+setter("after");
+print getter();                // expect: after
+
+// Siblings at different nesting levels share one variable.
+fun outer() {
+  var shared = 0;
+  fun bump() { shared = shared + 1; }
+  fun deep() {
+    fun deeper() { return shared; }
+    return deeper;
+  }
+  bump();
+  var read = deep();
+  bump();
+  return read;
+}
+print outer()();               // expect: 2
+
+// Each loop iteration closes its own copy of a block-local variable.
+var a;
+var b;
+var c;
+var i = 0;
+while (i < 3) {
+  var captured = i * 10;
+  fun f() { return captured; }
+  if (i == 0) a = f;
+  if (i == 1) b = f;
+  if (i == 2) c = f;
+  i = i + 1;
+}
+print a() + b() + c();         // expect: 30
+
+// Mutual recursion through globals (late binding).
+fun isEven(n) { if (n == 0) return true; return isOdd(n - 1); }
+fun isOdd(n) { if (n == 0) return false; return isEven(n - 1); }
+print isEven(10);              // expect: true

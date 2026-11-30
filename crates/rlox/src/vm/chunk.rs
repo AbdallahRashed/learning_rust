@@ -57,12 +57,23 @@ pub enum OpCode {
     JumpIfFalse,
     /// `Loop hi lo`: ip -= distance (backward).
     Loop,
+    /// `Call argc`: call the value below the `argc` arguments.
+    Call,
+    /// `Closure idx (is_local index)*`: wrap function `constants[idx]` in a
+    /// closure, capturing `upvalue_count` variables. `is_local = 1`: a local
+    /// slot of the enclosing function; `0`: one of its upvalues.
+    Closure,
+    GetUpvalue,
+    SetUpvalue,
+    /// Move the local on top of the stack into its upvalue, then pop it.
+    CloseUpvalue,
+    /// Return from the current function with the value on top of the stack.
     Return,
 }
 
 impl OpCode {
     /// Every opcode, in discriminant order (checked by a test).
-    const ALL: [OpCode; 26] = {
+    const ALL: [OpCode; 31] = {
         use OpCode::*;
         [
             Constant,
@@ -90,12 +101,17 @@ impl OpCode {
             Jump,
             JumpIfFalse,
             Loop,
+            Call,
+            Closure,
+            GetUpvalue,
+            SetUpvalue,
+            CloseUpvalue,
             Return,
         ]
     };
 
     /// Decode a byte. Safe Rust can't just reinterpret a `u8` as an enum
-    /// (bytes ≥ 26 would be invalid values: undefined behaviour), so we
+    /// (bytes ≥ 31 would be invalid values: undefined behaviour), so we
     /// look it up in a table instead.
     pub fn from_byte(byte: u8) -> Option<OpCode> {
         Self::ALL.get(usize::from(byte)).copied()
@@ -133,8 +149,9 @@ impl Chunk {
         u16::from_be_bytes([self.code[offset], self.code[offset + 1]])
     }
 
-    /// Human-readable listing (`rlox disasm`). `source` is used to show
-    /// line numbers.
+    /// Human-readable listing (`rlox disasm`), followed by the listings of
+    /// every function defined in this chunk. `source` is used to show line
+    /// numbers.
     pub fn disassemble(&self, name: &str, source: &str) -> String {
         let mut out = format!("== {name} ==\n");
         let mut offset = 0;
@@ -150,6 +167,16 @@ impl Chunk {
             let (text, next) = self.instruction(offset);
             let _ = writeln!(out, "{text}");
             offset = next;
+        }
+        for constant in &self.constants {
+            if let Value::Function(function) = constant {
+                out.push('\n');
+                out.push_str(
+                    &function
+                        .chunk
+                        .disassemble(&format!("<fn {}>", function.name), source),
+                );
+            }
         }
         out
     }
@@ -169,10 +196,30 @@ impl Chunk {
                     offset + 2,
                 )
             }
-            GetLocal | SetLocal => (
+            GetLocal | SetLocal | GetUpvalue | SetUpvalue | Call => (
                 format!("{:<16} {:>4}", format!("{op:?}"), self.code[offset + 1]),
                 offset + 2,
             ),
+            Closure => {
+                let index = self.code[offset + 1];
+                let value = &self.constants[usize::from(index)];
+                let mut text = format!("{:<16} {index:>4} {value}", "Closure");
+                let count = match value {
+                    Value::Function(f) => f.upvalue_count,
+                    _ => 0,
+                };
+                let mut next = offset + 2;
+                for _ in 0..count {
+                    let kind = if self.code[next] == 1 {
+                        "local"
+                    } else {
+                        "upvalue"
+                    };
+                    let _ = write!(text, " [{kind} {}]", self.code[next + 1]);
+                    next += 2;
+                }
+                (text, next)
+            }
             Jump | JumpIfFalse | Loop => {
                 let distance = usize::from(self.read_u16(offset + 1));
                 let target = if op == Loop {
