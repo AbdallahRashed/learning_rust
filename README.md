@@ -28,6 +28,7 @@ to study each step's diff next to its doc.
 | 5c | `tcp_stack` | Data transfer, ACKs, FIN/close, sequence-number arithmetic | [05c-tcp-data-and-close](docs/05c-tcp-data-and-close.md) |
 | 5d | `tcp_stack` | Socket API (`Read`/`Write`), `Condvar`, retransmission timers | [05d-socket-api](docs/05d-socket-api.md) |
 | 6a | [`rlox`](crates/rlox) | The Lox language; lexer with borrowed tokens, `Iterator`, UTF-8 handling, diagnostics | [06a-rlox-lexer](docs/06a-rlox-lexer.md) |
+| 6b | `rlox` | Recursive enums + `Box`, recursive descent, error recovery, desugaring, `match` vs Visitor | [06b-rlox-parser](docs/06b-rlox-parser.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

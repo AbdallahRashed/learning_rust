@@ -2,6 +2,7 @@
 //!
 //! ```sh
 //! rlox tokens FILE     # show the token stream
+//! rlox ast FILE        # show the syntax tree as S-expressions
 //! ```
 
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use rlox::diagnostic::{Diagnostic, line_col};
 use rlox::lexer::tokenize;
+use rlox::parser::parse;
 
 /// Exit codes from the BSD `sysexits.h` convention, as clox uses them.
 const EXIT_DATA_ERROR: u8 = 65; // the script has a syntax error
@@ -27,6 +29,8 @@ struct Cli {
 enum Command {
     /// Print the tokens of a script, one per line
     Tokens { file: PathBuf },
+    /// Print the syntax tree of a script as S-expressions
+    Ast { file: PathBuf },
 }
 
 fn main() -> ExitCode {
@@ -54,6 +58,18 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(report(&errors, &source, &name))
+        }
+        Command::Ast { file } => {
+            let (name, source) = read(&file)?;
+            match parse(&source) {
+                Ok(program) => {
+                    for stmt in &program {
+                        println!("{stmt}");
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(errors) => Ok(report(&errors, &source, &name)),
+            }
         }
     }
 }

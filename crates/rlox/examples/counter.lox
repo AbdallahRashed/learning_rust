@@ -1,0 +1,19 @@
+// Closures: each counter keeps its own `count`.
+fun makeCounter() {
+  var count = 0;
+  fun increment() {
+    count = count + 1;
+    return count;
+  }
+  return increment;
+}
+
+var a = makeCounter();
+var b = makeCounter();
+print a(); // 1
+print a(); // 2
+print b(); // 1
+
+for (var i = 0; i < 3; i = i + 1) {
+  if (i == 1) print "one"; else print i;
+}
