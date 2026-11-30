@@ -42,6 +42,7 @@ to study each step's diff next to its doc.
 | 8a | [`kvs`](crates/kvs) | Log-structured KV store: binary format, `const fn` CRC table, pread, `thiserror` vs `anyhow` | [08a-kvs-log-format](docs/08a-kvs-log-format.md) |
 | 8b | `kvs` | Crash recovery (torn tails vs corruption), fsync policy, crash-at-every-byte test, proptest model test, disjoint borrows | [08b-kvs-crash-recovery](docs/08b-kvs-crash-recovery.md) |
 | 8c | `kvs` | Segments + crash-safe compaction, `Arc<Mutex/RwLock>` shared handle, TOCTOU, lock order, criterion benchmarks | [08c-kvs-compaction-concurrency](docs/08c-kvs-compaction-concurrency.md) |
+| 8d | `kvs` | Async TCP server + client: binary framing, `spawn_blocking` (measured), graceful shutdown with `watch` + `JoinSet`, cargo features, `#[non_exhaustive]` | [08d-kvs-network-server](docs/08d-kvs-network-server.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

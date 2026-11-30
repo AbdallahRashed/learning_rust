@@ -5,6 +5,8 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 authors.workspace = true
+# Two binaries (kvs, kvs-server): `cargo run -p kvs` means the CLI.
+default-run = "kvs"
 
 [dependencies]
 # Library error type (derive Display/Error).
@@ -12,6 +14,14 @@ thiserror = "2.0.21"
 # CLI only: argument parsing and error reporting.
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+# Async runtime for the network server and client. Optional: the engine
+# builds without it (`cargo build -p kvs --no-default-features`).
+tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time"] }
+
+[features]
+default = ["network"]
+# The TCP server (kvs-server), the async client, and `kvs --server ADDR`.
+network = ["dep:tokio"]
 
 [dev-dependencies]
 # Statistical benchmarks (warm-up, outlier detection, change detection).
@@ -19,8 +29,14 @@ criterion = "0.8.2"
 # Property-based tests: random operation sequences checked against a model,
 # shrunk to a minimal failing case on failure.
 proptest = "1.12.0"
+# The e2e tests drive the server from #[tokio::test]s.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 # A fresh directory per test, deleted on drop.
 tempfile = "3.27.0"
+
+[[bin]]
+name = "kvs-server"
+required-features = ["network"]
 
 [[bench]]
 name = "engine"
