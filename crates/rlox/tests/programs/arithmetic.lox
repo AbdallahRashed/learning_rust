@@ -1,0 +1,11 @@
+print 1 + 2;                 // expect: 3
+print 10 - 4 * 2;            // expect: 2
+print (10 - 4) * 2;          // expect: 12
+print 7 / 2;                 // expect: 3.5
+print -3 - -3;               // expect: 0
+print 1 / 0;                 // expect: inf
+print 0.1 + 0.2;             // expect: 0.30000000000000004
+print 2 * 3 == 6;            // expect: true
+print 1 < 2 and 2 <= 2;      // expect: true
+print 3 > 2 and 3 >= 4;      // expect: false
+print 1 != 2;                // expect: true

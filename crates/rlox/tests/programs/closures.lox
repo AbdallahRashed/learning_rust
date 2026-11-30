@@ -1,0 +1,60 @@
+fun makeCounter() {
+  var count = 0;
+  fun increment() { count = count + 1; return count; }
+  return increment;
+}
+var c1 = makeCounter();
+var c2 = makeCounter();
+print c1();   // expect: 1
+print c1();   // expect: 2
+print c2();   // expect: 1
+
+// Two closures share one variable.
+fun shared() {
+  var value = 0;
+  fun get() { return value; }
+  fun set(v) { value = v; }
+  set(42);
+  return get;
+}
+print shared()();   // expect: 42
+
+// A closure outlives the scope of the variable it captured...
+var saved;
+{
+  var local = "captured";
+  fun capture() { return local; }
+  saved = capture;
+}
+print saved();      // expect: captured
+
+// ...and sees later assignments to it (variables, not values, are captured).
+var getter;
+{
+  var v = 1;
+  fun get() { return v; }
+  getter = get;
+  v = 2;
+}
+print getter();     // expect: 2
+
+// Three levels of nesting.
+fun adder(a) {
+  fun add1(b) {
+    fun add2(c) { return a + b + c; }
+    return add2;
+  }
+  return add1;
+}
+print adder(1)(2)(3);   // expect: 6
+
+// A fresh variable per loop iteration gets its own closure.
+var first;
+var second;
+for (var i = 0; i < 2; i = i + 1) {
+  var j = i;
+  fun show() { return j; }
+  if (i == 0) first = show; else second = show;
+}
+print first();    // expect: 0
+print second();   // expect: 1

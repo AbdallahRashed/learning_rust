@@ -1,0 +1,2 @@
+fun two(a, b) {}
+two(1);            // expect runtime error: Expected 2 arguments but got 1.

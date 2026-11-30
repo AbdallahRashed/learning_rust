@@ -1,0 +1,9 @@
+print "hello" + " " + "world";  // expect: hello world
+print "a" == "a";               // expect: true
+print "a" == "b";               // expect: false
+print "1" == 1;                 // expect: false
+var s = "multi
+line";
+print s;
+// expect: multi
+// expect: line

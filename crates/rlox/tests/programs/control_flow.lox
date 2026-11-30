@@ -1,0 +1,19 @@
+var i = 0;
+while (i < 3) { print i; i = i + 1; }
+// expect: 0
+// expect: 1
+// expect: 2
+
+for (var j = 0; j < 3; j = j + 1) {
+  if (j == 1) print "one"; else print j;
+}
+// expect: 0
+// expect: one
+// expect: 2
+
+if (nil) print "no"; else if (0) print "zero is truthy";
+// expect: zero is truthy
+
+var sum = 0;
+for (var k = 1; k <= 100; k = k + 1) sum = sum + k;
+print sum;   // expect: 5050

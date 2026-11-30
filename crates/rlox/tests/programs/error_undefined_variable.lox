@@ -1,0 +1,2 @@
+fun f() { return missing; }
+f();               // expect runtime error: Undefined variable 'missing'.

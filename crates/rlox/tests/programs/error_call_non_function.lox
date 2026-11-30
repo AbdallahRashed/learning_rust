@@ -1,0 +1,2 @@
+var notAFunction = 123;
+notAFunction();    // expect runtime error: Can only call functions.

@@ -1,0 +1,27 @@
+fun add(a, b) { return a + b; }
+print add(2, 3);        // expect: 5
+
+fun noReturn() {}
+print noReturn();       // expect: nil
+
+fun sign(n) {
+  if (n > 0) return "positive";
+  return "not positive";
+}
+print sign(1);          // expect: positive
+print sign(-1);         // expect: not positive
+
+fun fib(n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }
+print fib(20);          // expect: 6765
+
+print add;              // expect: <fn add>
+print clock;            // expect: <native fn>
+print clock() > 0;      // expect: true
+
+fun outer() { fun inner() { return "inner"; } return inner(); }
+print outer();          // expect: inner
+
+var f = add;            // functions are values
+print f(10, 20);        // expect: 30
+print add == add;       // expect: true
+print add == fib;       // expect: false

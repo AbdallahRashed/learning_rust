@@ -1,0 +1,12 @@
+print !nil;            // expect: true
+print !0;              // expect: false
+print !"";             // expect: false
+print nil or "x";      // expect: x
+print false and 1;     // expect: false
+print 1 and 2;         // expect: 2
+print nil == false;    // expect: false
+
+// Short-circuit: the right side must not run.
+fun boom() { print "boom"; return true; }
+print true or boom();    // expect: true
+print false and boom();  // expect: false
