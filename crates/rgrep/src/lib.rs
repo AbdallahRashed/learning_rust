@@ -93,6 +93,16 @@ where
     }
 }
 
+/// Does the start of the stream look like a binary file?
+///
+/// Uses `fill_buf()` to *peek* at the buffered bytes (8 KiB for a default
+/// `BufReader`) without consuming them, so the search can start from the
+/// beginning afterwards. A NUL byte almost never appears in text, which is
+/// the same heuristic grep and ripgrep use.
+pub fn looks_binary<R: BufRead + ?Sized>(reader: &mut R) -> io::Result<bool> {
+    Ok(reader.fill_buf()?.contains(&0))
+}
+
 /// Search `reader` line by line and return the number of matching lines.
 ///
 /// `?Sized` lets callers pass trait objects (`&mut dyn BufRead`) as well
@@ -273,6 +283,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn binary_detection_peeks_without_consuming() {
+        let mut text = &b"plain text\n"[..];
+        assert!(!looks_binary(&mut text).unwrap());
+        assert_eq!(text.len(), 11, "nothing consumed");
+        assert!(looks_binary(&mut &b"\x7fELF\x00\x01"[..]).unwrap());
     }
 
     #[test]

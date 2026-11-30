@@ -11,8 +11,17 @@ authors.workspace = true
 anyhow = "1.0.105"
 # Command-line parsing generated from a struct with #[derive(Parser)].
 clap = { version = "4.6.10", features = ["derive"] }
+# Directory walking that respects .gitignore/.ignore and skips hidden files
+# (the walker ripgrep uses).
+ignore = "0.4.35"
 # The regex engine (linear time, no catastrophic backtracking).
 regex = "1.13.2"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Only for tests: run the built binary, check its output, use temp dirs.
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+tempfile = "3.27.0"
