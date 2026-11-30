@@ -17,5 +17,5 @@ mod engine;
 mod error;
 pub mod record;
 
-pub use engine::KvStore;
+pub use engine::{Durability, KvStore, Options, Recovery};
 pub use error::{KvError, Result};

@@ -40,6 +40,7 @@ to study each step's diff next to its doc.
 | 7f | `ministd` | Async from scratch: `Future`, `Pin` projection, hand-written `RawWakerVTable`, executor, timer reactor | [07f-ministd-async](docs/07f-ministd-async.md) |
 | 7g | [`ministd_ffi`](crates/ministd_ffi) | C ABI (`extern "C"`, `cdylib`, opaque pointers, `catch_unwind`) + a C++20 program, ASan/UBSan | [07g-ministd-cpp-interop](docs/07g-ministd-cpp-interop.md) |
 | 8a | [`kvs`](crates/kvs) | Log-structured KV store: binary format, `const fn` CRC table, pread, `thiserror` vs `anyhow` | [08a-kvs-log-format](docs/08a-kvs-log-format.md) |
+| 8b | `kvs` | Crash recovery (torn tails vs corruption), fsync policy, crash-at-every-byte test, proptest model test, disjoint borrows | [08b-kvs-crash-recovery](docs/08b-kvs-crash-recovery.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

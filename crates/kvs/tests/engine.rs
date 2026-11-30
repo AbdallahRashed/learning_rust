@@ -83,6 +83,7 @@ fn corruption_in_the_middle_is_reported_with_its_offset() {
         let mut db = KvStore::open(dir.path()).unwrap();
         db.set("first", "1").unwrap(); // 12 + 5 + 1 = 18 bytes
         db.set("second", "2").unwrap();
+        db.set("third", "3").unwrap(); // so the damage is not at the tail
     }
     let log = dir.path().join("data.log");
     let mut bytes = fs::read(&log).unwrap();

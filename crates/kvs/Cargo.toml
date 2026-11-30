@@ -14,6 +14,9 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 
 [dev-dependencies]
+# Property-based tests: random operation sequences checked against a model,
+# shrunk to a minimal failing case on failure.
+proptest = "1.12.0"
 # A fresh directory per test, deleted on drop.
 tempfile = "3.27.0"
 
