@@ -6,7 +6,7 @@
 //! - [`Condvar`]: wait until another thread signals, without busy-waiting.
 
 mod condvar;
-mod futex;
+pub(crate) mod futex;
 mod mutex;
 mod spin;
 
