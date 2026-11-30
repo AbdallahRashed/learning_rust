@@ -17,6 +17,7 @@
 //! ```
 
 pub mod printer;
+pub mod searcher;
 
 use std::io::{self, BufRead};
 use std::ops::Range;

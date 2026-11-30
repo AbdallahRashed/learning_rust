@@ -14,8 +14,15 @@ clap = { version = "4.6.10", features = ["derive"] }
 # Directory walking that respects .gitignore/.ignore and skips hidden files
 # (the walker ripgrep uses).
 ignore = "0.4.35"
+# Data parallelism: par_iter() spreads work over a thread pool.
+rayon = "1.12.0"
 # The regex engine (linear time, no catastrophic backtracking).
 regex = "1.13.2"
+# Serialisation framework (derive) + its JSON format, for --json.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Derive std::error::Error + Display for the library's error enum.
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

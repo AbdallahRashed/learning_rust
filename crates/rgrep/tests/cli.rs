@@ -169,3 +169,59 @@ fn conflicting_flags_are_a_usage_error() {
         .code(2)
         .stderr(contains("cannot be used with").and(contains("--quiet")));
 }
+
+#[test]
+fn json_output_is_machine_readable() {
+    let dir = project();
+    let out = rgrep()
+        .current_dir(dir.path())
+        .args(["--json", "good", "notes.txt"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let events: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["type"], "match");
+    assert_eq!(events[0]["path"], "notes.txt");
+    assert_eq!(events[0]["line_number"], 2);
+    assert_eq!(events[0]["submatches"][0]["text"], "good");
+    assert_eq!(events[1]["type"], "summary");
+    assert_eq!(events[1]["matched_lines"], 1);
+}
+
+#[test]
+fn parallel_output_matches_sequential_output() {
+    // Many files, so several threads and batches are involved.
+    let dir = TempDir::new().unwrap();
+    for i in 0..600 {
+        let body: String = (0..20)
+            .map(|l| {
+                format!(
+                    "file {i} line {l} {}\n",
+                    if l % 3 == 0 { "needle" } else { "hay" }
+                )
+            })
+            .collect();
+        fs::write(dir.path().join(format!("f{i:03}.txt")), body).unwrap();
+    }
+    let run = |threads: &str| {
+        let out = rgrep()
+            .current_dir(dir.path())
+            .args(["-n", "-j", threads, "needle", "."])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let sequential = run("1");
+    assert_eq!(
+        String::from_utf8_lossy(&sequential).lines().count(),
+        600 * 7
+    );
+    for _ in 0..3 {
+        assert_eq!(run("8"), sequential, "same bytes, same order");
+    }
+}

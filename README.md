@@ -19,6 +19,7 @@ to study each step's diff next to its doc.
 | 0 | workspace | Cargo workspaces, project layout | [00-workspace-setup](docs/00-workspace-setup.md) |
 | 2a | [`rgrep`](crates/rgrep) | `clap`, `regex`, `anyhow`, traits as sinks, generics vs `dyn`, exit codes | [02a-rgrep-basics](docs/02a-rgrep-basics.md) |
 | 2b | `rgrep` | `.gitignore`-aware walking, `impl Iterator` + `Box<dyn Iterator>`, peeking, colour, CLI integration tests | [02b-rgrep-recursive](docs/02b-rgrep-recursive.md) |
+| 2c | `rgrep` | `rayon` data parallelism, `Sync`, ordered output, `serde` JSON, `thiserror` vs `anyhow` | [02c-rgrep-parallel-json](docs/02c-rgrep-parallel-json.md) |
 | 3 | [`packet_parser`](crates/packet_parser) | Byte parsing, slices, lifetimes, `Result`, enums, error types | [03-packet-parser](docs/03-packet-parser.md) |
 | 4a | [`chat_server`](crates/chat_server) | `std::net`, threads, `Arc<Mutex<_>>`, channels, `Send`/`Sync` | [04a-chat-server-threads](docs/04a-chat-server-threads.md) |
 | 4b | [`chat_server_tokio`](crates/chat_server_tokio) | `async`/`await`, tokio, `select!`, broadcast channels | [04b-chat-server-tokio](docs/04b-chat-server-tokio.md) |

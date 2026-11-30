@@ -1,22 +1,29 @@
 //! `rgrep PATTERN [PATH...]`: print lines matching a regex.
 //!
 //! Directories are searched recursively, skipping hidden files and anything
-//! matched by `.gitignore`/`.ignore`. Binary files are skipped.
+//! matched by `.gitignore`/`.ignore`. Binary files are skipped. Files are
+//! searched in parallel, but output appears in the same order as a
+//! sequential search.
 //!
 //! Exit codes follow grep: 0 = something matched, 1 = nothing matched,
 //! 2 = an error occurred (bad pattern, unreadable file, ...).
 
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
-use regex::bytes::Regex;
-use rgrep::printer::LinePrinter;
-use rgrep::{LineMatch, PatternOptions, SearchOptions, build_regex, looks_binary, search};
+use rayon::prelude::*;
+use rgrep::printer::{JsonEvent, write_json};
+use rgrep::searcher::{Mode, Outcome, OutputOptions, SearchError, Searcher, Target};
+use rgrep::{PatternOptions, SearchOptions, build_regex};
+
+/// How many files are searched in parallel before their output is printed.
+/// Bigger = more parallelism, but more output held in memory.
+const BATCH: usize = 256;
 
 /// Search for a regular expression in files and directories.
 ///
@@ -62,16 +69,20 @@ struct Args {
     max_count: Option<u64>,
 
     /// Print only a count of matching lines per file
-    #[arg(short, long, conflicts_with_all = ["files_with_matches", "quiet"])]
+    #[arg(short, long, conflicts_with_all = ["files_with_matches", "quiet", "json"])]
     count: bool,
 
     /// Print only the names of files with matches
-    #[arg(short = 'l', long, conflicts_with = "quiet")]
+    #[arg(short = 'l', long, conflicts_with_all = ["quiet", "json"])]
     files_with_matches: bool,
 
     /// Print nothing; exit 0 on the first match
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "json")]
     quiet: bool,
+
+    /// Print matches as JSON Lines, followed by a summary object
+    #[arg(long)]
+    json: bool,
 
     /// When to colour the output
     #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
@@ -88,6 +99,10 @@ struct Args {
     /// Search binary files as if they were text
     #[arg(short = 'a', long)]
     text: bool,
+
+    /// Number of search threads (default: one per CPU)
+    #[arg(short = 'j', long, value_name = "N")]
+    threads: Option<usize>,
 }
 
 /// `#[derive(ValueEnum)]` lets clap parse `--color always` into this enum
@@ -100,31 +115,12 @@ enum ColorChoice {
     Never,
 }
 
-/// What to print for each file. An enum instead of three booleans makes
-/// impossible combinations (count *and* quiet) unrepresentable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Lines,
-    Count,
-    FilesWithMatches,
-    Quiet,
-}
-
-/// Something to search.
-#[derive(Debug)]
-enum Target {
-    Stdin,
-    File {
-        path: PathBuf,
-        /// Named on the command line (vs found by walking a directory).
-        explicit: bool,
-    },
-}
-
-/// Result of the whole run, turned into an exit code at the end.
+/// Totals for the whole run: exit code and the `--json` summary.
 #[derive(Debug, Default)]
 struct Summary {
-    matched: bool,
+    files_searched: u64,
+    files_with_matches: u64,
+    matched_lines: u64,
     had_errors: bool,
 }
 
@@ -133,8 +129,8 @@ fn main() -> ExitCode {
     // is what grep does too.
     let args = Args::parse();
     match run(&args) {
-        Ok(summary) if summary.had_errors && !(args.quiet && summary.matched) => ExitCode::from(2),
-        Ok(summary) if summary.matched => ExitCode::SUCCESS,
+        Ok(s) if s.had_errors && !(args.quiet && s.matched_lines > 0) => ExitCode::from(2),
+        Ok(s) if s.matched_lines > 0 => ExitCode::SUCCESS,
         Ok(_) => ExitCode::from(1),
         Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
@@ -155,6 +151,14 @@ fn is_broken_pipe(err: &anyhow::Error) -> bool {
 }
 
 fn run(args: &Args) -> anyhow::Result<Summary> {
+    let started = Instant::now();
+    if let Some(n) = args.threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build_global()
+            .context("configuring the thread pool")?;
+    }
+
     let pattern_opts = PatternOptions {
         ignore_case: args.ignore_case,
         fixed_strings: args.fixed_strings,
@@ -165,26 +169,6 @@ fn run(args: &Args) -> anyhow::Result<Summary> {
     let re = build_regex(&args.pattern, &pattern_opts)
         .with_context(|| format!("invalid pattern {:?}", args.pattern))?;
 
-    let search_opts = SearchOptions {
-        invert: args.invert_match,
-        max_count: args.max_count,
-    };
-    let mode = if args.quiet {
-        Mode::Quiet
-    } else if args.files_with_matches {
-        Mode::FilesWithMatches
-    } else if args.count {
-        Mode::Count
-    } else {
-        Mode::Lines
-    };
-    let color = match args.color {
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
-        // The convention from https://no-color.org: any value disables colour.
-        ColorChoice::Auto => io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
-    };
-
     let paths = if !args.paths.is_empty() {
         args.paths.clone()
     } else if io::stdin().is_terminal() {
@@ -192,64 +176,122 @@ fn run(args: &Args) -> anyhow::Result<Summary> {
     } else {
         vec![PathBuf::from("-")] // `cat x | rgrep foo`: search the pipe
     };
-    let show_names = args.with_filename || paths.len() > 1 || paths.iter().any(|p| p.is_dir());
+
+    let searcher = Searcher {
+        re,
+        search: SearchOptions {
+            invert: args.invert_match,
+            max_count: args.max_count,
+        },
+        output: OutputOptions {
+            mode: mode(args),
+            line_numbers: args.line_number,
+            color: match args.color {
+                ColorChoice::Always => true,
+                ColorChoice::Never => false,
+                // The convention from https://no-color.org: any value disables colour.
+                ColorChoice::Auto => {
+                    io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+                }
+            },
+            show_names: args.with_filename || paths.len() > 1 || paths.iter().any(|p| p.is_dir()),
+            text: args.text,
+        },
+    };
 
     // Lock stdout once and buffer it. `println!` would lock and flush on
     // every call, which is slow for millions of lines.
     let mut out = BufWriter::new(io::stdout().lock());
     let mut summary = Summary::default();
+    let mut batch = Vec::with_capacity(BATCH);
 
     for target in targets(&paths, args) {
-        let target = match target {
-            Ok(target) => target,
+        match target {
+            Ok(target) => batch.push(target),
             Err(err) => {
                 eprintln!("rgrep: {err}");
                 summary.had_errors = true;
-                continue;
             }
-        };
-        let (name, explicit) = match &target {
-            Target::Stdin => ("(standard input)".to_owned(), true),
-            Target::File { path, explicit } => (display_name(path), *explicit),
-        };
+        }
+        if batch.len() == BATCH {
+            search_batch(&searcher, &mut batch, &mut out, &mut summary)?;
+            if args.quiet && summary.matched_lines > 0 {
+                break;
+            }
+        }
+    }
+    search_batch(&searcher, &mut batch, &mut out, &mut summary)?;
 
-        let result = open(&target).and_then(|mut reader| {
-            if !args.text && looks_binary(&mut *reader)? {
-                // Walking a tree: skip silently. Named explicitly: say why.
-                if explicit {
-                    eprintln!("rgrep: {name}: binary file, skipped (use -a to search it)");
-                }
-                return Ok(0);
-            }
-            let prefix = show_names.then_some(name.as_str());
-            search_one(
-                &mut *reader,
-                &name,
-                prefix,
-                &re,
-                &search_opts,
-                mode,
-                args.line_number,
-                color,
-                &mut out,
-            )
-        });
-        match result {
-            Ok(count) => summary.matched |= count > 0,
-            // Writing to stdout failed: stop, nothing more can be printed.
-            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Err(err.into()),
-            // A bad file is reported, and the search goes on.
-            Err(err) => {
-                eprintln!("rgrep: {name}: {err}");
-                summary.had_errors = true;
-            }
-        }
-        if mode == Mode::Quiet && summary.matched {
-            break;
-        }
+    if args.json {
+        let event = JsonEvent::Summary {
+            files_searched: summary.files_searched,
+            files_with_matches: summary.files_with_matches,
+            matched_lines: summary.matched_lines,
+            elapsed_ms: started.elapsed().as_millis(),
+        };
+        write_json(&mut out, &event)?;
     }
     out.flush()?;
     Ok(summary)
+}
+
+fn mode(args: &Args) -> Mode {
+    if args.quiet {
+        Mode::Quiet
+    } else if args.files_with_matches {
+        Mode::FilesWithMatches
+    } else if args.count {
+        Mode::Count
+    } else if args.json {
+        Mode::Json
+    } else {
+        Mode::Lines
+    }
+}
+
+/// Search a batch of targets in parallel, then print their output in
+/// order.
+///
+/// Each file writes into its own `Vec<u8>`, so threads never share an
+/// output buffer. `par_iter().map().collect()` keeps the input order, so
+/// the output is identical to a sequential run, only faster.
+fn search_batch(
+    searcher: &Searcher,
+    batch: &mut Vec<Target>,
+    out: &mut impl Write,
+    summary: &mut Summary,
+) -> io::Result<()> {
+    let results: Vec<(Vec<u8>, Result<Outcome, SearchError>)> = batch
+        .par_iter()
+        .map(|target| {
+            let mut buf = Vec::new();
+            let outcome = searcher.search_target(target, &mut buf);
+            (buf, outcome)
+        })
+        .collect();
+
+    for ((buf, outcome), target) in results.into_iter().zip(batch.drain(..)) {
+        out.write_all(&buf)?;
+        match outcome {
+            Ok(Outcome::Searched(n)) => {
+                summary.files_searched += 1;
+                summary.files_with_matches += u64::from(n > 0);
+                summary.matched_lines += n;
+            }
+            // Walking a tree: skip binaries silently. Named explicitly: say why.
+            Ok(Outcome::SkippedBinary { explicit }) => {
+                if explicit {
+                    let name = target.display_name();
+                    eprintln!("rgrep: {name}: binary file, skipped (use -a to search it)");
+                }
+            }
+            Err(err) => {
+                eprintln!("rgrep: {err}");
+                summary.had_errors = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Expand the command-line paths into the files to search, lazily: the
@@ -296,56 +338,4 @@ fn targets<'a>(
             }
         },
     )
-}
-
-/// `./src/main.rs` → `src/main.rs`, like ripgrep.
-fn display_name(path: &Path) -> String {
-    path.strip_prefix(".").unwrap_or(path).display().to_string()
-}
-
-/// A file or stdin, behind one type. `Box<dyn BufRead>` is a trait object:
-/// the concrete type is chosen at runtime, and calls go through a vtable,
-/// like a C++ virtual function.
-fn open(target: &Target) -> io::Result<Box<dyn BufRead>> {
-    match target {
-        Target::Stdin => Ok(Box::new(io::stdin().lock())),
-        Target::File { path, .. } => Ok(Box::new(BufReader::new(File::open(path)?))),
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // step 2c groups these into a struct
-fn search_one(
-    reader: &mut dyn BufRead,
-    name: &str,
-    prefix: Option<&str>,
-    re: &Regex,
-    opts: &SearchOptions,
-    mode: Mode,
-    line_numbers: bool,
-    color: bool,
-    out: &mut impl Write,
-) -> io::Result<u64> {
-    match mode {
-        Mode::Lines => {
-            let mut printer = LinePrinter::new(out, prefix, line_numbers).color(color);
-            search(reader, re, opts, &mut printer)
-        }
-        Mode::Count => {
-            // Closures are sinks too (blanket impl in lib.rs).
-            let count = search(reader, re, opts, &mut |_: &LineMatch| Ok(true))?;
-            match prefix {
-                Some(name) => writeln!(out, "{name}:{count}")?,
-                None => writeln!(out, "{count}")?,
-            }
-            Ok(count)
-        }
-        Mode::FilesWithMatches | Mode::Quiet => {
-            // One match is enough: return `false` to stop reading the file.
-            let count = search(reader, re, opts, &mut |_: &LineMatch| Ok(false))?;
-            if mode == Mode::FilesWithMatches && count > 0 {
-                writeln!(out, "{name}")?;
-            }
-            Ok(count)
-        }
-    }
 }

@@ -1,6 +1,9 @@
-//! Sinks that write matches as text, optionally coloured.
+//! Sinks that write matches: as text (optionally coloured) or as JSON.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
+
+use serde::Serialize;
 
 use crate::{LineMatch, Sink};
 
@@ -79,6 +82,79 @@ impl<W: Write> Sink for LinePrinter<'_, W> {
     }
 }
 
+/// One line of `--json` output ("JSON Lines": one object per line, easy
+/// to stream into `jq` or another program).
+///
+/// `#[serde(tag = "type")]` makes this an *internally tagged* enum: the
+/// variant name becomes a `"type"` field, e.g.
+/// `{"type":"match","path":"src/lib.rs",...}`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JsonEvent<'a> {
+    Match {
+        path: &'a str,
+        line_number: u64,
+        /// `Cow`: borrowed when the line is valid UTF-8 (no copy), owned
+        /// when invalid bytes had to be replaced with U+FFFD.
+        text: Cow<'a, str>,
+        submatches: Vec<JsonSubmatch<'a>>,
+    },
+    Summary {
+        files_searched: u64,
+        files_with_matches: u64,
+        matched_lines: u64,
+        elapsed_ms: u128,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonSubmatch<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub text: Cow<'a, str>,
+}
+
+/// Writes each match as a [`JsonEvent::Match`] line.
+#[derive(Debug)]
+pub struct JsonPrinter<'p, W: Write> {
+    out: W,
+    path: &'p str,
+}
+
+impl<'p, W: Write> JsonPrinter<'p, W> {
+    pub fn new(out: W, path: &'p str) -> Self {
+        Self { out, path }
+    }
+}
+
+impl<W: Write> Sink for JsonPrinter<'_, W> {
+    fn matched(&mut self, m: &LineMatch<'_>) -> io::Result<bool> {
+        let event = JsonEvent::Match {
+            path: self.path,
+            line_number: m.line_number,
+            text: String::from_utf8_lossy(m.line),
+            submatches: m
+                .ranges
+                .iter()
+                .map(|r| JsonSubmatch {
+                    start: r.start,
+                    end: r.end,
+                    text: String::from_utf8_lossy(&m.line[r.clone()]),
+                })
+                .collect(),
+        };
+        write_json(&mut self.out, &event)?;
+        Ok(true)
+    }
+}
+
+/// Serialise `event` as one line. serde_json's error converts into
+/// `io::Error` (there's a `From` impl), so `?` works.
+pub fn write_json<W: Write>(out: &mut W, event: &JsonEvent<'_>) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, event)?;
+    out.write_all(b"\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +177,27 @@ mod tests {
     #[test]
     fn prints_grep_style() {
         assert_eq!(print(false), "f.txt:2:abbc\n");
+    }
+
+    #[test]
+    fn json_lines() {
+        let re = build_regex("é+", &PatternOptions::default()).unwrap();
+        let mut out = Vec::new();
+        let input = "x\ncafé\n".as_bytes();
+        search(
+            &mut &input[..],
+            &re,
+            &SearchOptions::default(),
+            &mut JsonPrinter::new(&mut out, "f"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"{"type":"match","path":"f","line_number":2,"text":"café","submatches":[{"start":3,"end":5,"text":"é"}]}"#
+                .to_owned()
+                + "\n",
+            "ranges are byte offsets: 'é' is 2 bytes in UTF-8"
+        );
     }
 
     #[test]
