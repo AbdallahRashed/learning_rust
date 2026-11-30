@@ -1,0 +1,18 @@
+[package]
+name = "rgrep"
+description = "A small, fast grep: regex search over files, stdin and directory trees"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Error type for applications: any error + context, printed as a chain.
+anyhow = "1.0.105"
+# Command-line parsing generated from a struct with #[derive(Parser)].
+clap = { version = "4.6.10", features = ["derive"] }
+# The regex engine (linear time, no catastrophic backtracking).
+regex = "1.13.2"
+
+[lints]
+workspace = true

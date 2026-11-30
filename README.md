@@ -17,6 +17,7 @@ to study each step's diff next to its doc.
 | Step | Crate | What you learn | Doc |
 |------|-------|----------------|-----|
 | 0 | workspace | Cargo workspaces, project layout | [00-workspace-setup](docs/00-workspace-setup.md) |
+| 2a | [`rgrep`](crates/rgrep) | `clap`, `regex`, `anyhow`, traits as sinks, generics vs `dyn`, exit codes | [02a-rgrep-basics](docs/02a-rgrep-basics.md) |
 | 3 | [`packet_parser`](crates/packet_parser) | Byte parsing, slices, lifetimes, `Result`, enums, error types | [03-packet-parser](docs/03-packet-parser.md) |
 | 4a | [`chat_server`](crates/chat_server) | `std::net`, threads, `Arc<Mutex<_>>`, channels, `Send`/`Sync` | [04a-chat-server-threads](docs/04a-chat-server-threads.md) |
 | 4b | [`chat_server_tokio`](crates/chat_server_tokio) | `async`/`await`, tokio, `select!`, broadcast channels | [04b-chat-server-tokio](docs/04b-chat-server-tokio.md) |
@@ -25,8 +26,7 @@ to study each step's diff next to its doc.
 | 5c | `tcp_stack` | Data transfer, ACKs, FIN/close, sequence-number arithmetic | [05c-tcp-data-and-close](docs/05c-tcp-data-and-close.md) |
 | 5d | `tcp_stack` | Socket API (`Read`/`Write`), `Condvar`, retransmission timers | [05d-socket-api](docs/05d-socket-api.md) |
 
-(Steps 1–2 — the Rust Book and Rustlings, then a small CLI tool — are done
-outside this repo.)
+(Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
 The overall design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -56,6 +56,7 @@ Each step's doc explains how to run its crate.
 
 ```
 crates/
+  rgrep/               step 2   a grep-like CLI
   packet_parser/       step 3   zero-copy parsers + pcap_dump
   chat_server/         step 4a  threads + std::net
   chat_server_tokio/   step 4b  async + tokio
