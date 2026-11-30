@@ -14,7 +14,13 @@ fn main() -> kvs::Result<()> {
     let parent = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     for (durability, n) in [(Durability::Flush, 10_000), (Durability::Sync, 500)] {
         let dir = tempfile::tempdir_in(&parent)?;
-        let mut db = KvStore::open_with(dir.path(), Options { durability })?;
+        let db = KvStore::open_with(
+            dir.path(),
+            Options {
+                durability,
+                ..Options::default()
+            },
+        )?;
         let value = vec![b'x'; 100];
         let start = Instant::now();
         for i in 0..n {

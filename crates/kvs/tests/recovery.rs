@@ -15,6 +15,8 @@ type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
 fn contents(db: &KvStore) -> Model {
     db.keys()
+        .unwrap()
+        .into_iter()
         .map(|k| {
             (
                 k.to_vec(),
@@ -27,7 +29,7 @@ fn contents(db: &KvStore) -> Model {
 fn append_raw(dir: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
         .append(true)
-        .open(dir.join("data.log"))
+        .open(kvs::segment_path(dir, 1))
         .unwrap();
     f.write_all(bytes).unwrap();
 }
@@ -43,7 +45,7 @@ fn encoded(key: &str, value: &str) -> Vec<u8> {
 }
 
 fn two_keys(dir: &Path) -> u64 {
-    let mut db = KvStore::open(dir).unwrap();
+    let db = KvStore::open(dir).unwrap();
     db.set("a", "1").unwrap();
     db.set("b", "2").unwrap();
     db.log_bytes()
@@ -55,7 +57,7 @@ fn torn_tail_is_cut_off_and_the_store_stays_writable() {
     let good = two_keys(dir.path());
     append_raw(dir.path(), &encoded("c", "never completed")[..7]);
 
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     assert_eq!(
         db.recovery(),
         Recovery {
@@ -90,7 +92,9 @@ fn zero_filled_tail_is_cut_off() {
     let db = KvStore::open(dir.path()).unwrap();
     assert_eq!(db.recovery().truncated_bytes, 4096);
     assert_eq!(
-        fs::metadata(dir.path().join("data.log")).unwrap().len(),
+        fs::metadata(kvs::segment_path(dir.path(), 1))
+            .unwrap()
+            .len(),
         good
     );
 }
@@ -127,7 +131,7 @@ fn garbage_after_a_bad_record_is_corruption_not_a_crash() {
 #[test]
 fn crash_at_every_byte_recovers_a_consistent_prefix() {
     let dir = TempDir::new().unwrap();
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     let mut model = Model::new();
     // (log length after the op, expected contents after the op)
     let mut checkpoints = vec![(0, model.clone())];
@@ -144,11 +148,11 @@ fn crash_at_every_byte_recovers_a_consistent_prefix() {
         checkpoints.push((db.log_bytes(), model.clone()));
     }
     drop(db);
-    let log = fs::read(dir.path().join("data.log")).unwrap();
+    let log = fs::read(kvs::segment_path(dir.path(), 1)).unwrap();
 
     for cut in 0..=log.len() as u64 {
         let crashed = TempDir::new().unwrap();
-        fs::write(crashed.path().join("data.log"), &log[..cut as usize]).unwrap();
+        fs::write(kvs::segment_path(crashed.path(), 1), &log[..cut as usize]).unwrap();
         let db = KvStore::open(crashed.path())
             .unwrap_or_else(|e| panic!("crash at byte {cut} made the store unopenable: {e}"));
         let (end, expected) = checkpoints
@@ -170,8 +174,9 @@ fn sync_durability_round_trip() {
     let dir = TempDir::new().unwrap();
     let options = Options {
         durability: Durability::Sync,
+        ..Options::default()
     };
-    let mut db = KvStore::open_with(dir.path(), options).unwrap();
+    let db = KvStore::open_with(dir.path(), options).unwrap();
     db.set("k", "v").unwrap();
     drop(db);
     let db = KvStore::open_with(dir.path(), options).unwrap();
@@ -183,6 +188,7 @@ enum Op {
     Set(u8, Vec<u8>),
     Remove(u8),
     Reopen,
+    Compact,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -191,13 +197,15 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0..8u8, prop::collection::vec(any::<u8>(), 0..32)).prop_map(|(k, v)| Op::Set(k, v)),
         2 => (0..8u8).prop_map(Op::Remove),
         1 => Just(Op::Reopen),
+        1 => Just(Op::Compact),
     ]
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// The store behaves exactly like a `BTreeMap`, across restarts.
+    /// The store behaves exactly like a `BTreeMap`, across restarts and
+    /// compactions.
     #[test]
     fn behaves_like_a_map(ops in prop::collection::vec(op(), 1..60)) {
         let dir = TempDir::new().unwrap();
@@ -217,6 +225,10 @@ proptest! {
                     drop(db);
                     db = KvStore::open(dir.path()).unwrap();
                     prop_assert_eq!(db.recovery().truncated_bytes, 0);
+                }
+                Op::Compact => {
+                    db.compact().unwrap();
+                    prop_assert_eq!(db.stale_bytes(), 0);
                 }
             }
             prop_assert_eq!(contents(&db), model.clone());

@@ -41,6 +41,7 @@ to study each step's diff next to its doc.
 | 7g | [`ministd_ffi`](crates/ministd_ffi) | C ABI (`extern "C"`, `cdylib`, opaque pointers, `catch_unwind`) + a C++20 program, ASan/UBSan | [07g-ministd-cpp-interop](docs/07g-ministd-cpp-interop.md) |
 | 8a | [`kvs`](crates/kvs) | Log-structured KV store: binary format, `const fn` CRC table, pread, `thiserror` vs `anyhow` | [08a-kvs-log-format](docs/08a-kvs-log-format.md) |
 | 8b | `kvs` | Crash recovery (torn tails vs corruption), fsync policy, crash-at-every-byte test, proptest model test, disjoint borrows | [08b-kvs-crash-recovery](docs/08b-kvs-crash-recovery.md) |
+| 8c | `kvs` | Segments + crash-safe compaction, `Arc<Mutex/RwLock>` shared handle, TOCTOU, lock order, criterion benchmarks | [08c-kvs-compaction-concurrency](docs/08c-kvs-compaction-concurrency.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

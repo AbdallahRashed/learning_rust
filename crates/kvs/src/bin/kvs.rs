@@ -5,6 +5,7 @@
 //! kvs get greeting
 //! kvs rm greeting
 //! kvs --dir /tmp/db stats
+//! kvs compact
 //! ```
 
 use std::io::Write;
@@ -34,6 +35,8 @@ enum Command {
     Rm { key: String },
     /// Show size statistics
     Stats,
+    /// Reclaim the space used by overwritten and removed values
+    Compact,
 }
 
 fn main() -> ExitCode {
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let mut db = KvStore::open(&cli.dir)?;
+    let db = KvStore::open(&cli.dir)?;
     match cli.command {
         Command::Set { key, value } => db.set(key, value)?,
         Command::Get { key } => match db.get(&key)? {
@@ -72,6 +75,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("keys:        {}", db.len());
             println!("log bytes:   {}", db.log_bytes());
             println!("stale bytes: {}", db.stale_bytes());
+            println!("segments:    {}", db.segment_count());
+        }
+        Command::Compact => {
+            let before = db.log_bytes();
+            db.compact()?;
+            println!("{before} -> {} bytes", db.log_bytes());
         }
     }
     Ok(ExitCode::SUCCESS)

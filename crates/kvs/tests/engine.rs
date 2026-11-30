@@ -12,7 +12,7 @@ fn get(db: &KvStore, key: &str) -> Option<String> {
 #[test]
 fn set_get_overwrite_remove() {
     let dir = TempDir::new().unwrap();
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     assert_eq!(get(&db, "a"), None);
     db.set("a", "1").unwrap();
     db.set("b", "2").unwrap();
@@ -31,7 +31,7 @@ fn set_get_overwrite_remove() {
 fn data_survives_reopen_including_removals() {
     let dir = TempDir::new().unwrap();
     {
-        let mut db = KvStore::open(dir.path()).unwrap();
+        let db = KvStore::open(dir.path()).unwrap();
         db.set("keep", "yes").unwrap();
         db.set("gone", "soon").unwrap();
         db.set("keep", "updated").unwrap();
@@ -46,7 +46,7 @@ fn data_survives_reopen_including_removals() {
 #[test]
 fn binary_keys_and_values() {
     let dir = TempDir::new().unwrap();
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     let key = vec![0u8, 255, 10, 13];
     let value: Vec<u8> = (0..=255).collect();
     db.set(key.clone(), value.clone()).unwrap();
@@ -60,7 +60,7 @@ fn binary_keys_and_values() {
 #[test]
 fn stale_bytes_are_accounted() {
     let dir = TempDir::new().unwrap();
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     db.set("k", "v1").unwrap(); // 12 + 1 + 2 = 15 bytes
     assert_eq!(db.stale_bytes(), 0);
     db.set("k", "v2").unwrap(); // the first record becomes stale
@@ -80,12 +80,12 @@ fn stale_bytes_are_accounted() {
 fn corruption_in_the_middle_is_reported_with_its_offset() {
     let dir = TempDir::new().unwrap();
     {
-        let mut db = KvStore::open(dir.path()).unwrap();
+        let db = KvStore::open(dir.path()).unwrap();
         db.set("first", "1").unwrap(); // 12 + 5 + 1 = 18 bytes
         db.set("second", "2").unwrap();
         db.set("third", "3").unwrap(); // so the damage is not at the tail
     }
-    let log = dir.path().join("data.log");
+    let log = kvs::segment_path(dir.path(), 1);
     let mut bytes = fs::read(&log).unwrap();
     bytes[18 + 13] ^= 0xFF; // a byte inside the second record's key
     fs::write(&log, bytes).unwrap();
@@ -98,7 +98,7 @@ fn corruption_in_the_middle_is_reported_with_its_offset() {
 #[test]
 fn oversized_keys_are_rejected() {
     let dir = TempDir::new().unwrap();
-    let mut db = KvStore::open(dir.path()).unwrap();
+    let db = KvStore::open(dir.path()).unwrap();
     let err = db.set(vec![0u8; 70_000], "v").unwrap_err();
     assert!(matches!(err, KvError::KeyTooLarge(70_000)));
     assert_eq!(db.log_bytes(), 0, "nothing was written");

@@ -14,9 +14,9 @@ pub enum KvError {
         offset: u64,
         reason: crate::record::DecodeError,
     },
-    /// A write failed and could not be rolled back; the store refuses
-    /// further writes. Reopen it to recover.
-    #[error("an earlier write failed and could not be undone; reopen the store")]
+    /// A write failed and could not be rolled back, or a thread panicked
+    /// while holding a lock. The store refuses further use; reopen it.
+    #[error("the store is in an unknown state after an earlier failure; reopen it")]
     Poisoned,
     #[error("key not found")]
     KeyNotFound,

@@ -3,7 +3,7 @@
 //!
 //! ```
 //! let dir = tempfile::tempdir()?;
-//! let mut db = kvs::KvStore::open(dir.path())?;
+//! let db = kvs::KvStore::open(dir.path())?;
 //! db.set("language", "rust")?;
 //! assert_eq!(db.get("language")?.as_deref(), Some(&b"rust"[..]));
 //! drop(db);
@@ -17,5 +17,5 @@ mod engine;
 mod error;
 pub mod record;
 
-pub use engine::{Durability, KvStore, Options, Recovery};
+pub use engine::{Durability, KvStore, Options, Recovery, segment_path};
 pub use error::{KvError, Result};
