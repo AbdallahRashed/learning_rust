@@ -1,0 +1,20 @@
+[package]
+name = "chat_server_tokio"
+description = "Async TCP chat server: the same protocol as chat_server, on tokio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# BytesMut: the growable byte buffer that codecs decode from / encode into.
+bytes = "1.12.2"
+# SinkExt / StreamExt: `.send(..).await` and `.next().await` on Framed.
+futures = "0.3.34"
+# The async runtime: scheduler, async sockets, channels, timers, signals.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time"] }
+# codec: LinesCodec framing. rt: CancellationToken + TaskTracker.
+tokio-util = { version = "0.7.20", features = ["codec", "rt"] }
+
+[lints]
+workspace = true
