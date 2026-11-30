@@ -1,5 +1,5 @@
 //! Searching one *target* (a file or stdin) end to end: open it, skip
-//! binaries, run [`search`](crate::search) with the right sink, and write
+//! binaries, run [`crate::search`] with the right sink, and write
 //! the output to any `Write`.
 //!
 //! [`Searcher`] holds only shared, read-only data (`Regex` and options), so

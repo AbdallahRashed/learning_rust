@@ -11,7 +11,7 @@
 //! Add          [7]
 //! ```
 //!
-//! A function call doesn't recurse in Rust. It pushes a [`CallFrame`]: a
+//! A function call doesn't recurse in Rust. It pushes a `CallFrame`: a
 //! window onto the same value stack, starting at the callee.
 //!
 //! ```text
