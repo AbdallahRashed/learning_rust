@@ -34,6 +34,7 @@ to study each step's diff next to its doc.
 | 6e | `rlox` | Call frames, closures via upvalues, `Rc<RefCell<_>>`, labelled loops, benchmarks vs CPython | [06e-rlox-closures-vm](docs/06e-rlox-closures-vm.md) |
 | 7a | [`ministd`](crates/ministd) | `Vec` from scratch: raw allocation, `unsafe` + `// SAFETY`, `Drop`, ZSTs, `macro_rules!`, Miri | [07a-ministd-vec](docs/07a-ministd-vec.md) |
 | 7b | `ministd` | `Arc`/`Weak` from scratch: atomics, memory ordering, CAS loops, `Send`/`Sync` by hand | [07b-ministd-arc](docs/07b-ministd-arc.md) |
+| 7c | `ministd` | `SpinLock`, futex `Mutex`, `Condvar`: `UnsafeCell`, guards, `compile_fail` tests, benchmarks | [07c-ministd-mutex-condvar](docs/07c-ministd-mutex-condvar.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

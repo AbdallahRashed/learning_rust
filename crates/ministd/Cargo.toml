@@ -7,6 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Raw syscall bindings: futex(2) for the Mutex and Condvar (step 7c).
+libc = "0.2.191"
 
 [lints]
 workspace = true
