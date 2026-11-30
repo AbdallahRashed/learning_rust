@@ -1,0 +1,15 @@
+[package]
+name = "rlox"
+description = "A small Lox interpreter: lexer, parser, tree-walking interpreter and bytecode VM"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Only the CLI uses these; the language implementation is plain std.
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+
+[lints]
+workspace = true

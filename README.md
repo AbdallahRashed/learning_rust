@@ -27,6 +27,7 @@ to study each step's diff next to its doc.
 | 5b | `tcp_stack` | TCP state machine, 3-way handshake, checksums, sans-IO design | [05b-tcp-handshake](docs/05b-tcp-handshake.md) |
 | 5c | `tcp_stack` | Data transfer, ACKs, FIN/close, sequence-number arithmetic | [05c-tcp-data-and-close](docs/05c-tcp-data-and-close.md) |
 | 5d | `tcp_stack` | Socket API (`Read`/`Write`), `Condvar`, retransmission timers | [05d-socket-api](docs/05d-socket-api.md) |
+| 6a | [`rlox`](crates/rlox) | The Lox language; lexer with borrowed tokens, `Iterator`, UTF-8 handling, diagnostics | [06a-rlox-lexer](docs/06a-rlox-lexer.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
@@ -63,5 +64,6 @@ crates/
   chat_server/         step 4a  threads + std::net
   chat_server_tokio/   step 4b  async + tokio
   tcp_stack/           step 5   TUN, sans-IO TCP, socket API (+ scripts/)
+  rlox/                step 6   Lox interpreter: lexer, parser, tree-walker, bytecode VM
 docs/                  one doc per step + ARCHITECTURE.md
 ```
