@@ -42,6 +42,10 @@ to study each step's diff next to its doc.
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
+**Start with [docs/STUDY_PLAN.md](docs/STUDY_PLAN.md)**: the recommended
+learning order (by difficulty, not commit order), prerequisites, and
+self-check questions for every phase.
+
 The overall design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and
 [docs/CONCEPTS.md](docs/CONCEPTS.md) indexes every Rust concept by the step
 that teaches it.
