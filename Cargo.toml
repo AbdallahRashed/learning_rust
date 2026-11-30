@@ -1,0 +1,22 @@
+# A Cargo *workspace* groups several crates (packages) that share one
+# Cargo.lock and one target/ directory. Think of it as a CMake super-project
+# with several add_subdirectory() calls — but with dependency resolution built in.
+[workspace]
+resolver = "3"
+# Each step adds its crate here, e.g. "crates/packet_parser".
+members = []
+
+# Values every member crate can inherit with `edition.workspace = true`, etc.
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+authors = ["AbdallahRashed"]
+
+# Lints shared by all crates (opt-in per crate with `[lints] workspace = true`).
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

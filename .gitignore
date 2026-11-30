@@ -1,0 +1,7 @@
+# Cargo build output (like CMake's build/ directory)
+/target
+
+# Packet captures you record locally while experimenting
+*.pcap
+*.pcapng
+!crates/**/tests/fixtures/*.pcap
