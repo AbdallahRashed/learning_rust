@@ -4,7 +4,7 @@
 [workspace]
 resolver = "3"
 # Each step adds its crate here, e.g. "crates/packet_parser".
-members = []
+members = ["crates/packet_parser"]
 
 # Values every member crate can inherit with `edition.workspace = true`, etc.
 [workspace.package]
