@@ -1,0 +1,16 @@
+[package]
+name = "tcp_stack"
+description = "A userspace TCP/IPv4 stack on a Linux TUN device"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Raw bindings to the C library: open/ioctl constants and the `ifreq` struct.
+libc = "0.2.191"
+# Step 3's parsers. A path dependency to a crate in the same workspace.
+packet_parser = { version = "0.1.0", path = "../packet_parser" }
+
+[lints]
+workspace = true
