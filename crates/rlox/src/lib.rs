@@ -2,7 +2,9 @@
 //! Nystrom's *Crafting Interpreters*, built in stages:
 //!
 //! ```text
-//! source ─► lexer ─► tokens ─► parser ─► AST ─► tree-walking interpreter
+//!                                        ┌─► tree-walking interpreter (tree)
+//! source ─► lexer ─► tokens ─► parser ─► AST
+//!                                        └─► compiler ─► bytecode ─► VM (vm)
 //! ```
 //!
 //! Every stage reports errors as [`diagnostic::Diagnostic`]s with a source
@@ -19,6 +21,7 @@ pub mod diagnostic;
 pub mod lexer;
 pub mod parser;
 pub mod tree;
+pub mod vm;
 
 use std::io::Write;
 
@@ -29,11 +32,13 @@ use diagnostic::Diagnostic;
 pub enum Engine {
     /// Walk the AST directly (step 6c).
     Tree,
+    /// Compile to bytecode and run it on a stack VM (steps 6d/6e).
+    Vm,
 }
 
 impl Engine {
     /// Every engine, for tests that check they all agree.
-    pub const ALL: [Engine; 1] = [Engine::Tree];
+    pub const ALL: [Engine; 2] = [Engine::Tree, Engine::Vm];
 }
 
 /// Why a program didn't run to completion.
@@ -53,6 +58,10 @@ pub fn run(source: &str, engine: Engine, out: &mut dyn Write) -> Result<(), RunE
         Engine::Tree => tree::Interpreter::new(out)
             .interpret(&program)
             .map_err(RunError::Runtime),
+        Engine::Vm => {
+            let chunk = vm::compile(&program).map_err(RunError::Compile)?;
+            vm::Vm::new(out).run(&chunk).map_err(RunError::Runtime)
+        }
     }
 }
 

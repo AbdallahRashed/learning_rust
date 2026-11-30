@@ -21,6 +21,10 @@ struct Outcome {
     runtime_error: Option<String>,
 }
 
+/// Until step 6e the VM can't compile functions. Such programs are
+/// reported as skipped on the VM instead of failing.
+const NOT_YET: &str = "not supported by the VM yet";
+
 fn expected(source: &str) -> Outcome {
     let mut output = Vec::new();
     let mut runtime_error = None;
@@ -37,7 +41,8 @@ fn expected(source: &str) -> Outcome {
     }
 }
 
-fn actual(source: String, engine: Engine) -> Outcome {
+/// `None` = skipped (uses a feature this engine doesn't support yet).
+fn actual(source: String, engine: Engine) -> Option<Outcome> {
     // Deep recursion (the stack-overflow test) needs a big stack.
     with_big_stack(move || {
         let mut out = Vec::new();
@@ -45,6 +50,9 @@ fn actual(source: String, engine: Engine) -> Outcome {
         let runtime_error = match result {
             Ok(()) => None,
             Err(RunError::Runtime(err)) => Some(err.message),
+            Err(RunError::Compile(errs)) if errs.iter().all(|e| e.message.contains(NOT_YET)) => {
+                return None;
+            }
             Err(RunError::Compile(errs)) => panic!("unexpected compile errors: {errs:?}"),
         };
         let output = String::from_utf8(out)
@@ -52,10 +60,10 @@ fn actual(source: String, engine: Engine) -> Outcome {
             .lines()
             .map(str::to_owned)
             .collect();
-        Outcome {
+        Some(Outcome {
             output,
             runtime_error,
-        }
+        })
     })
 }
 
@@ -78,18 +86,26 @@ fn every_program_on_every_engine() {
     // Collect all failures instead of stopping at the first, so one run
     // shows everything that's wrong.
     let mut failures = Vec::new();
+    let mut skipped = Vec::new();
     for file in &files {
+        let name = file.file_name().unwrap().to_string_lossy();
         let source = fs::read_to_string(file).unwrap();
         let want = expected(&source);
         for engine in Engine::ALL {
-            let got = actual(source.clone(), engine);
-            if got != want {
-                failures.push(format!(
-                    "{} on {engine:?}:\n  expected {want:?}\n       got {got:?}",
-                    file.file_name().unwrap().to_string_lossy()
-                ));
+            match actual(source.clone(), engine) {
+                None => skipped.push(format!("{name} on {engine:?}")),
+                Some(got) if got != want => failures.push(format!(
+                    "{name} on {engine:?}:\n  expected {want:?}\n       got {got:?}"
+                )),
+                Some(_) => {}
             }
         }
+    }
+    if !skipped.is_empty() {
+        println!(
+            "skipped (feature not implemented yet): {}",
+            skipped.join(", ")
+        );
     }
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
 }

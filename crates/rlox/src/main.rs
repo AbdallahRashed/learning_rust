@@ -3,8 +3,9 @@
 //! ```sh
 //! rlox tokens FILE     # show the token stream
 //! rlox ast FILE        # show the syntax tree as S-expressions
-//! rlox run FILE        # run a script
-//! rlox                 # interactive REPL
+//! rlox run FILE        # run a script (--engine tree|vm)
+//! rlox disasm FILE     # show the compiled bytecode
+//! rlox                 # interactive REPL (or: rlox repl --engine vm)
 //! ```
 
 use std::io::{self, BufRead, Write};
@@ -16,7 +17,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rlox::diagnostic::{Diagnostic, line_col};
 use rlox::lexer::tokenize;
 use rlox::parser::parse;
-use rlox::{Engine, RunError, tree, with_big_stack};
+use rlox::{Engine, RunError, tree, vm, with_big_stack};
 
 /// Exit codes from the BSD `sysexits.h` convention, as clox uses them.
 const EXIT_DATA_ERROR: u8 = 65; // the script has a syntax error
@@ -44,6 +45,13 @@ enum Command {
         #[arg(long, value_enum, default_value_t = EngineArg::Tree)]
         engine: EngineArg,
     },
+    /// Compile a script and print its bytecode
+    Disasm { file: PathBuf },
+    /// Start an interactive session
+    Repl {
+        #[arg(long, value_enum, default_value_t = EngineArg::Tree)]
+        engine: EngineArg,
+    },
 }
 
 /// The CLI's view of `rlox::Engine`. Kept separate so the library doesn't
@@ -52,12 +60,15 @@ enum Command {
 enum EngineArg {
     /// Tree-walking interpreter
     Tree,
+    /// Bytecode compiler + virtual machine
+    Vm,
 }
 
 impl From<EngineArg> for Engine {
     fn from(arg: EngineArg) -> Self {
         match arg {
             EngineArg::Tree => Engine::Tree,
+            EngineArg::Vm => Engine::Vm,
         }
     }
 }
@@ -66,7 +77,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Some(command) => run(command),
-        None => with_big_stack(repl).map(|()| ExitCode::SUCCESS),
+        None => run(Command::Repl {
+            engine: EngineArg::Tree,
+        }),
     };
     match result {
         Ok(code) => code,
@@ -119,13 +132,50 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                 Err(RunError::Runtime(error)) => report(&[error], &source, &name, EXIT_SOFTWARE),
             })
         }
+        Command::Disasm { file } => {
+            let (name, source) = read(&file)?;
+            let compiled = parse(&source).and_then(|program| vm::compile(&program));
+            match compiled {
+                Ok(chunk) => {
+                    print!("{}", chunk.disassemble(&name, &source));
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(errors) => Ok(report(&errors, &source, &name, EXIT_DATA_ERROR)),
+            }
+        }
+        Command::Repl { engine } => {
+            with_big_stack(move || repl(engine.into()))?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
-/// Read-eval-print loop. The interpreter lives across lines, so variables
-/// and functions defined on one line are usable on the next.
-fn repl() -> anyhow::Result<()> {
-    let mut interpreter = tree::Interpreter::new(io::stdout());
+/// One persistent engine for the REPL: globals survive between lines.
+enum Session {
+    Tree(tree::Interpreter<io::Stdout>),
+    Vm(vm::Vm<io::Stdout>),
+}
+
+impl Session {
+    fn eval(&mut self, program: &[rlox::ast::Stmt]) -> Result<(), Vec<Diagnostic>> {
+        match self {
+            Session::Tree(interpreter) => interpreter.interpret(program).map_err(|e| vec![e]),
+            Session::Vm(machine) => {
+                let chunk = vm::compile(program)?;
+                machine.run(&chunk).map_err(|e| vec![e])
+            }
+        }
+    }
+}
+
+/// Read-eval-print loop. The engine lives across lines, so variables
+/// (and, with the tree engine, functions) defined on one line are usable
+/// on the next.
+fn repl(engine: Engine) -> anyhow::Result<()> {
+    let mut session = match engine {
+        Engine::Tree => Session::Tree(tree::Interpreter::new(io::stdout())),
+        Engine::Vm => Session::Vm(vm::Vm::new(io::stdout())),
+    };
     let stdin = io::stdin();
     let mut line = String::new();
     loop {
@@ -136,16 +186,9 @@ fn repl() -> anyhow::Result<()> {
             println!();
             return Ok(());
         }
-        match parse(&line) {
-            Ok(program) => {
-                if let Err(error) = interpreter.interpret(&program) {
-                    eprint!("{}", error.render(&line, "<repl>"));
-                }
-            }
-            Err(errors) => {
-                for error in errors {
-                    eprint!("{}", error.render(&line, "<repl>"));
-                }
+        if let Err(errors) = parse(&line).and_then(|program| session.eval(&program)) {
+            for error in errors {
+                eprint!("{}", error.render(&line, "<repl>"));
             }
         }
     }

@@ -1,0 +1,12 @@
+// Benchmark without function calls: a hot loop over local variables.
+var start = clock();
+{
+  var sum = 0;
+  var i = 0;
+  while (i < 10000000) {
+    sum = sum + i;
+    i = i + 1;
+  }
+  print sum;
+}
+print clock() - start;

@@ -1,0 +1,10 @@
+// IEEE 754: NaN is not equal to anything, including itself, and every
+// ordered comparison with NaN is false. So `a <= b` is NOT `!(a > b)`.
+var nan = 0 / 0;
+print nan;          // expect: NaN
+print nan == nan;   // expect: false
+print nan != nan;   // expect: true
+print nan < 1;      // expect: false
+print nan <= 1;     // expect: false
+print nan > 1;      // expect: false
+print nan >= 1;     // expect: false

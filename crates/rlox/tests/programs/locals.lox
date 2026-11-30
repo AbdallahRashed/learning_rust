@@ -1,0 +1,35 @@
+// Block-scoped locals without functions: the VM keeps them in stack slots.
+var g = "global";
+{
+  var a = 1;
+  var b = 2;
+  {
+    var a = 10;        // shadows the outer `a`
+    var c = a + b;
+    print c;           // expect: 12
+    a = a + 1;
+    print a;           // expect: 11
+  }
+  print a;             // expect: 1
+  g = "changed in a block";
+}
+print g;               // expect: changed in a block
+
+{
+  var outer = "outer";
+  {
+    var outer = outer + " shadowed";   // initializer sees the OUTER variable
+    print outer;                       // expect: outer shadowed
+  }
+}
+
+var total = 0;
+{
+  var i = 0;
+  while (i < 4) {
+    var square = i * i;   // a fresh local each iteration, popped at the end
+    total = total + square;
+    i = i + 1;
+  }
+}
+print total;             // expect: 14
