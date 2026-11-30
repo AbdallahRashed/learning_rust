@@ -37,6 +37,7 @@ to study each step's diff next to its doc.
 | 7c | `ministd` | `SpinLock`, futex `Mutex`, `Condvar`: `UnsafeCell`, guards, `compile_fail` tests, benchmarks | [07c-ministd-mutex-condvar](docs/07c-ministd-mutex-condvar.md) |
 | 7d | `ministd` | MPSC channels + lock-free oneshot: protocols in types, `Drop` as a signal, `MaybeUninit`, lost wake-ups | [07d-ministd-channels](docs/07d-ministd-channels.md) |
 | 7e | `ministd` | Thread pool: `Box<dyn FnOnce + Send>`, panic safety, scoped jobs, HRTBs, the leakpocalypse | [07e-ministd-thread-pool](docs/07e-ministd-thread-pool.md) |
+| 7f | `ministd` | Async from scratch: `Future`, `Pin` projection, hand-written `RawWakerVTable`, executor, timer reactor | [07f-ministd-async](docs/07f-ministd-async.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 

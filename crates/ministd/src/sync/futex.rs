@@ -11,23 +11,37 @@
 //! atomic instruction. Only waiting costs a syscall.
 
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("ministd::sync uses Linux futexes");
 
 /// Block while `*a == expected` (may also return spuriously).
 pub fn wait(a: &AtomicU32, expected: u32) {
+    wait_timeout(a, expected, None);
+}
+
+/// Like [`wait`], but give up after `timeout` (relative). `None` = forever.
+pub fn wait_timeout(a: &AtomicU32, expected: u32, timeout: Option<Duration>) {
+    let ts = timeout.map(|t| libc::timespec {
+        tv_sec: t.as_secs().min(i64::MAX as u64) as libc::time_t,
+        tv_nsec: libc::c_long::from(t.subsec_nanos() as i32),
+    });
+    let ts_ptr = ts
+        .as_ref()
+        .map_or(std::ptr::null(), |t| t as *const libc::timespec);
     // SAFETY: FUTEX_WAIT reads the u32 at the given address (an AtomicU32
-    // has the same layout and lives for the whole call); a null timeout
-    // means "no timeout". PRIVATE: the futex isn't shared between processes,
-    // which lets the kernel skip some work.
+    // has the same layout and lives for the whole call); the timeout is
+    // either null ("no timeout") or points to a timespec on our stack that
+    // outlives the call. PRIVATE: the futex isn't shared between
+    // processes, which lets the kernel skip some work.
     unsafe {
         libc::syscall(
             libc::SYS_futex,
             a.as_ptr(),
             libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
             expected,
-            std::ptr::null::<libc::timespec>(),
+            ts_ptr,
         );
     }
 }

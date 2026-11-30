@@ -87,6 +87,29 @@ impl<T> MyArc<T> {
         a.ptr == b.ptr
     }
 
+    /// Give up ownership, returning an opaque pointer (for C-style APIs such
+    /// as `RawWaker`). Unlike std, it points to the whole allocation, not
+    /// to the `T`. Must be turned back with [`MyArc::from_raw`], exactly
+    /// once, or the reference leaks.
+    pub fn into_raw(this: Self) -> *const () {
+        let ptr = this.ptr.as_ptr() as *const ();
+        std::mem::forget(this); // keep the strong count: the pointer owns it now
+        ptr
+    }
+
+    /// Re-take ownership of a pointer from [`MyArc::into_raw`].
+    ///
+    /// # Safety
+    /// `ptr` must come from `MyArc::<T>::into_raw` (same `T`) and must not
+    /// be used again afterwards (each `into_raw` pairs with one `from_raw`).
+    pub unsafe fn from_raw(ptr: *const ()) -> Self {
+        Self {
+            // SAFETY: into_raw produced it from a valid, non-null NonNull.
+            ptr: unsafe { NonNull::new_unchecked(ptr as *mut ArcInner<T>) },
+            _owns: PhantomData,
+        }
+    }
+
     /// Create a weak reference.
     pub fn downgrade(this: &Self) -> MyWeak<T> {
         let weak = &this.inner().weak;

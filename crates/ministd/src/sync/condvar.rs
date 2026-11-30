@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use super::futex;
 use super::mutex::MutexGuard;
@@ -37,6 +38,22 @@ impl Condvar {
         let seen = self.counter.load(Ordering::Relaxed);
         let mutex = guard.into_mutex(); // unlock
         futex::wait(&self.counter, seen); // sleep only if no notify since `seen`
+        self.waiters.fetch_sub(1, Ordering::Relaxed);
+        mutex.lock()
+    }
+
+    /// Like [`wait`](Self::wait), but returns after at most `timeout`
+    /// (plus scheduling delay). Callers re-check their condition anyway, so
+    /// "timed out" and "notified" don't need to be told apart.
+    pub fn wait_timeout<'a, T>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        timeout: Duration,
+    ) -> MutexGuard<'a, T> {
+        self.waiters.fetch_add(1, Ordering::Relaxed);
+        let seen = self.counter.load(Ordering::Relaxed);
+        let mutex = guard.into_mutex();
+        futex::wait_timeout(&self.counter, seen, Some(timeout));
         self.waiters.fetch_sub(1, Ordering::Relaxed);
         mutex.lock()
     }
