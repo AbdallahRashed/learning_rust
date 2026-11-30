@@ -1,9 +1,15 @@
 # Architecture
 
-This document describes the whole system as built in steps 0–5d. Each
-step's own doc in this folder goes into detail.
+This document describes everything built in this repo. Each step's own
+doc in this folder goes into detail. There are three independent
+projects:
 
-## Big picture
+1. **Networking (steps 3–5):** packet parsing → TCP applications → our own
+   TCP stack.
+2. **`rgrep` (step 2):** a parallel, gitignore-aware grep.
+3. **`rlox` (step 6):** a Lox interpreter with two back ends.
+
+## 1. Networking: the big picture
 
 ```
                     ┌───────────── network namespace (scripts/netns.sh) ─────────────┐
@@ -36,16 +42,46 @@ step's own doc in this folder goes into detail.
    tcp_echo (5d) has the same shape as 4a, but runs on our TCP.
 ```
 
+## 2. `rgrep`
+
+```text
+main.rs: clap Args ─► targets() (lazy: stdin | file | ignore::Walk of a dir)
+                         │ batches of 256
+                         ▼
+          rayon par_iter: Searcher::search_target(target, &mut Vec<u8>)   ← Searcher: Sync
+                         │   open → looks_binary (peek) → search(reader, &Regex, opts, &mut Sink)
+                         │   Sink = LinePrinter | JsonPrinter | counting/early-stop closures
+                         ▼
+          write buffers in input order → stdout (BufWriter, locked once)
+```
+
+## 3. `rlox`
+
+```text
+                                         ┌─► tree.rs: Interpreter (walks the AST;
+source ─► lexer.rs ─► parser.rs ─► ast.rs │     persistent Rc<Binding> environments)
+          tokens borrow  recursive  enums  │
+          the source     descent    + Box  └─► vm/compiler.rs ─► vm/chunk.rs (bytecode)
+                                                   locals → slots,      │
+                                                   upvalue chains       ▼
+                                               vm/mod.rs: Vm (stack + CallFrames,
+                                                   open/closed upvalues)
+
+tests/programs/*.lox (with // expect: comments) run on BOTH engines: differential testing
+```
+
 ## Crates
 
 | Crate | Kind | Depends on | Role |
 |-------|------|-----------|------|
+| `rgrep` | lib + bin | clap, regex, anyhow, ignore, rayon, serde(+json), thiserror | Parallel grep with JSON output |
 | `packet_parser` | lib + bin `pcap_dump` | – | Parse Ethernet/IPv4/TCP/UDP, read pcap files, Internet checksum |
 | `chat_server` | lib + bin | – | Multithreaded TCP chat (std only) |
 | `chat_server_tokio` | lib + bin | tokio, tokio-util, futures, bytes | Async TCP chat, graceful shutdown |
 | `tcp_stack` | lib + bins `tun_dump`, `tcp_echo` | packet_parser, libc | TCP over a TUN device |
+| `rlox` | lib + bin | clap, anyhow (CLI only) | Lox: lexer, parser, tree-walker, bytecode VM |
 
-## How a byte travels (step 5d)
+## How a byte travels through our TCP stack (step 5d)
 
 ```text
  client write("hi")
@@ -80,6 +116,13 @@ step's own doc in this folder goes into detail.
 5. **Types carry the rules.** `Seq` has no `<`; `State` matches are
    exhaustive; `Mutex<T>` owns its data; `Owner` makes socket lifetimes
    explicit; errors are `io::Result` with non-blocking-socket semantics.
+6. **Library + thin binary.** Every crate keeps its logic in `lib.rs`
+   (unit-testable, reusable) and keeps `main.rs` to argument parsing and
+   exit codes. Libraries return precise error types (`thiserror`, hand-written
+   enums); binaries use `anyhow` for context.
+7. **Two implementations, one test suite.** `rlox`'s tree-walker and VM
+   run the same `.lox` programs, so each checks the other (this found the
+   NaN `<=` bug in 6d).
 
 ## Testing strategy
 
@@ -87,5 +130,6 @@ step's own doc in this folder goes into detail.
 |-------|-------|-------|
 | Unit | `#[cfg(test)]` in every module | nothing |
 | Doc tests | examples in `///` comments | nothing |
-| Integration | `crates/*/tests/` (real pcap capture, real sockets on 127.0.0.1) | nothing |
+| Integration | `crates/*/tests/` (real pcap capture, real sockets on 127.0.0.1, the `rgrep` binary on temp dirs) | nothing |
+| Differential | `crates/rlox/tests/programs.rs`: every `.lox` program on both engines | nothing |
 | End-to-end | `crates/tcp_stack/scripts/e2e.sh` (Linux TCP ↔ our TCP over tun0, optional `LOSS=N`) | Linux, `unshare`, Python 3 |
