@@ -1,0 +1,21 @@
+[package]
+name = "kvs"
+description = "A log-structured (Bitcask-style) key-value store: on-disk format, crash recovery, compaction, concurrency, network server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Library error type (derive Display/Error).
+thiserror = "2.0.21"
+# CLI only: argument parsing and error reporting.
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+
+[dev-dependencies]
+# A fresh directory per test, deleted on drop.
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

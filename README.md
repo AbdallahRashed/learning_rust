@@ -39,6 +39,7 @@ to study each step's diff next to its doc.
 | 7e | `ministd` | Thread pool: `Box<dyn FnOnce + Send>`, panic safety, scoped jobs, HRTBs, the leakpocalypse | [07e-ministd-thread-pool](docs/07e-ministd-thread-pool.md) |
 | 7f | `ministd` | Async from scratch: `Future`, `Pin` projection, hand-written `RawWakerVTable`, executor, timer reactor | [07f-ministd-async](docs/07f-ministd-async.md) |
 | 7g | [`ministd_ffi`](crates/ministd_ffi) | C ABI (`extern "C"`, `cdylib`, opaque pointers, `catch_unwind`) + a C++20 program, ASan/UBSan | [07g-ministd-cpp-interop](docs/07g-ministd-cpp-interop.md) |
+| 8a | [`kvs`](crates/kvs) | Log-structured KV store: binary format, `const fn` CRC table, pread, `thiserror` vs `anyhow` | [08a-kvs-log-format](docs/08a-kvs-log-format.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
