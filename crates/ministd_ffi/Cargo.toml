@@ -1,0 +1,18 @@
+[package]
+name = "ministd_ffi"
+description = "C ABI for ministd's channel and thread pool, used from a C++ program"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+# cdylib: a C-compatible shared library (libministd_ffi.so) for C/C++.
+# rlib: the normal Rust library format, so Cargo's integration tests can link.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ministd = { version = "0.1.0", path = "../ministd" }
+
+[lints]
+workspace = true

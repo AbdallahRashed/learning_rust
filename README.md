@@ -38,6 +38,7 @@ to study each step's diff next to its doc.
 | 7d | `ministd` | MPSC channels + lock-free oneshot: protocols in types, `Drop` as a signal, `MaybeUninit`, lost wake-ups | [07d-ministd-channels](docs/07d-ministd-channels.md) |
 | 7e | `ministd` | Thread pool: `Box<dyn FnOnce + Send>`, panic safety, scoped jobs, HRTBs, the leakpocalypse | [07e-ministd-thread-pool](docs/07e-ministd-thread-pool.md) |
 | 7f | `ministd` | Async from scratch: `Future`, `Pin` projection, hand-written `RawWakerVTable`, executor, timer reactor | [07f-ministd-async](docs/07f-ministd-async.md) |
+| 7g | [`ministd_ffi`](crates/ministd_ffi) | C ABI (`extern "C"`, `cdylib`, opaque pointers, `catch_unwind`) + a C++20 program, ASan/UBSan | [07g-ministd-cpp-interop](docs/07g-ministd-cpp-interop.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
@@ -50,6 +51,14 @@ cargo build                 # build every crate in the workspace
 cargo test                  # run every test (no root, no network needed)
 cargo clippy --all-targets  # lints
 cargo fmt                   # format
+```
+
+### Check the unsafe code (Miri) and the C++ interop
+
+```sh
+rustup toolchain install nightly --component miri
+cargo +nightly miri test -p ministd -p ministd_ffi   # detects UB, data races, leaks, deadlocks
+crates/ministd_ffi/cpp/build_and_run.sh              # C++20 program using the Rust library, under ASan+UBSan
 ```
 
 ### Try the TCP stack (Linux, no sudo)
@@ -75,6 +84,7 @@ crates/
   chat_server_tokio/   step 4b  async + tokio
   tcp_stack/           step 5   TUN, sans-IO TCP, socket API (+ scripts/)
   rlox/                step 6   Lox interpreter: lexer, parser, tree-walker, bytecode VM
-  ministd/             step 7   std from scratch: Vec, Arc, Mutex, channel, pool, executor, C++ FFI
+  ministd/             step 7   std from scratch: Vec, Arc, Mutex, channel, pool, async executor
+  ministd_ffi/         step 7g  C ABI for ministd + a C++ program using it
 docs/                  one doc per step + ARCHITECTURE.md
 ```
