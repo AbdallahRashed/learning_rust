@@ -14,8 +14,6 @@ to study each step's diff next to its doc.
 
 ## Roadmap
 
-(Links start working once the commit for that step is in.)
-
 | Step | Crate | What you learn | Doc |
 |------|-------|----------------|-----|
 | 0 | workspace | Cargo workspaces, project layout | [00-workspace-setup](docs/00-workspace-setup.md) |
@@ -36,9 +34,31 @@ The overall design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```sh
 cargo build                 # build every crate in the workspace
-cargo test                  # run every test
+cargo test                  # run every test (no root, no network needed)
 cargo clippy --all-targets  # lints
 cargo fmt                   # format
 ```
 
-Each crate's doc explains how to run it.
+### Try the TCP stack (Linux, no sudo)
+
+```sh
+crates/tcp_stack/scripts/e2e.sh            # Linux's TCP talks to ours over tun0
+LOSS=5 crates/tcp_stack/scripts/e2e.sh     # same, with 5% packet loss each way
+
+crates/tcp_stack/scripts/netns.sh bash     # or explore by hand in a private netns:
+target/debug/tcp_echo 9000 &
+nc 10.0.0.2 9000
+```
+
+Each step's doc explains how to run its crate.
+
+## Repository layout
+
+```
+crates/
+  packet_parser/       step 3   zero-copy parsers + pcap_dump
+  chat_server/         step 4a  threads + std::net
+  chat_server_tokio/   step 4b  async + tokio
+  tcp_stack/           step 5   TUN, sans-IO TCP, socket API (+ scripts/)
+docs/                  one doc per step + ARCHITECTURE.md
+```

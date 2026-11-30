@@ -8,7 +8,7 @@
 //!
 //! The file is written in the *capturing machine's* byte order. The magic
 //! number tells us which order that was, so every integer read goes through
-//! [`Endian`].
+//! a private `Endian` helper.
 
 use std::time::Duration;
 
