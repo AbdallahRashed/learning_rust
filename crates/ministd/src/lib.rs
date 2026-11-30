@@ -8,6 +8,7 @@
 //! | [`sync`] | `Mutex`, `Condvar`, a spin lock | `UnsafeCell`, guards, futex syscalls |
 //! | [`channel`] | `mpsc::channel`, `sync_channel` | composing primitives, disconnection via `Drop`, `!Sync` |
 //! | [`oneshot`] | a one-value channel | lock-free, `MaybeUninit`, consuming `self` |
+//! | [`pool`] | a thread pool (like rayon's core) | `Box<dyn FnOnce + Send>`, panic safety, scoped jobs |
 //!
 //! Every `unsafe` block carries a `// SAFETY:` comment, and the test suite
 //! also runs under [Miri](https://github.com/rust-lang/miri), an
@@ -20,5 +21,6 @@
 pub mod arc;
 pub mod channel;
 pub mod oneshot;
+pub mod pool;
 pub mod sync;
 pub mod vec;
