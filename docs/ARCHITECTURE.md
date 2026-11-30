@@ -1,13 +1,16 @@
 # Architecture
 
 This document describes everything built in this repo. Each step's own
-doc in this folder goes into detail. There are three independent
-projects:
+doc in this folder goes into detail, and [CONCEPTS.md](CONCEPTS.md) maps
+every Rust concept to the step that teaches it. There are four
+independent projects:
 
 1. **Networking (steps 3–5):** packet parsing → TCP applications → our own
    TCP stack.
 2. **`rgrep` (step 2):** a parallel, gitignore-aware grep.
 3. **`rlox` (step 6):** a Lox interpreter with two back ends.
+4. **`ministd` (step 7):** std's core types rebuilt from scratch, then
+   called from C++.
 
 ## 1. Networking: the big picture
 
@@ -70,6 +73,22 @@ source ─► lexer.rs ─► parser.rs ─► ast.rs │     persistent Rc<Bind
 tests/programs/*.lox (with // expect: comments) run on BOTH engines: differential testing
 ```
 
+## 4. `ministd`: each layer built on the one below
+
+```text
+ C++20 program (cpp/main.cpp) ──C ABI──► ministd_ffi (7g): opaque handles, catch_unwind
+                                              │
+ task (7f): block_on, Executor, sleep, join ──┤  Waker vtable over MyArc; timer reactor thread
+ pool (7e): ThreadPool, scope ────────────────┤  workers share MyArc<Mutex<Receiver<Job>>>
+ channel / oneshot (7d) ──────────────────────┤  MyArc<Mutex<State>> + Condvars; oneshot is lock-free
+ sync (7c): SpinLock, Mutex, Condvar ─────────┤  AtomicU32 + futex(2) via libc
+ arc (7b): MyArc, MyWeak ─────────────────────┤  AtomicUsize counters, Release/Acquire
+ vec (7a): MyVec, myvec! ─────────────────────┘  std::alloc + raw pointers
+```
+
+Every `unsafe` block has a `// SAFETY:` comment, and the whole crate runs
+under Miri (`cargo +nightly miri test -p ministd -p ministd_ffi`).
+
 ## Crates
 
 | Crate | Kind | Depends on | Role |
@@ -80,6 +99,8 @@ tests/programs/*.lox (with // expect: comments) run on BOTH engines: differentia
 | `chat_server_tokio` | lib + bin | tokio, tokio-util, futures, bytes | Async TCP chat, graceful shutdown |
 | `tcp_stack` | lib + bins `tun_dump`, `tcp_echo` | packet_parser, libc | TCP over a TUN device |
 | `rlox` | lib + bin | clap, anyhow (CLI only) | Lox: lexer, parser, tree-walker, bytecode VM |
+| `ministd` | lib + examples | libc | Vec, Arc, Mutex/Condvar, channels, thread pool, async executor |
+| `ministd_ffi` | cdylib + rlib | ministd | C ABI + header + C++ client |
 
 ## How a byte travels through our TCP stack (step 5d)
 
@@ -132,4 +153,7 @@ tests/programs/*.lox (with // expect: comments) run on BOTH engines: differentia
 | Doc tests | examples in `///` comments | nothing |
 | Integration | `crates/*/tests/` (real pcap capture, real sockets on 127.0.0.1, the `rgrep` binary on temp dirs) | nothing |
 | Differential | `crates/rlox/tests/programs.rs`: every `.lox` program on both engines | nothing |
+| UB / race / leak detection | `cargo +nightly miri test -p ministd -p ministd_ffi` | nightly + Miri |
+| Compile-time guarantees | `compile_fail` doctests (e.g. `MutexGuard<Cell<_>>` must not be `Sync`) | nothing |
+| Cross-language | `crates/ministd_ffi/cpp/build_and_run.sh` (C++ under ASan + UBSan) | g++ |
 | End-to-end | `crates/tcp_stack/scripts/e2e.sh` (Linux TCP ↔ our TCP over tun0, optional `LOSS=N`) | Linux, `unshare`, Python 3 |

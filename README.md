@@ -42,7 +42,9 @@ to study each step's diff next to its doc.
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
-The overall design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The overall design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and
+[docs/CONCEPTS.md](docs/CONCEPTS.md) indexes every Rust concept by the step
+that teaches it.
 
 ## Quick start
 

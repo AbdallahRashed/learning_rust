@@ -3,7 +3,7 @@
 //!
 //! | Module | Rebuilds | Core concepts |
 //! |--------|----------|---------------|
-//! | [`vec`] | `Vec<T>` | raw allocation, `unsafe`, uninitialised slots, `Drop`, ZSTs, `macro_rules!` |
+//! | [`vec`](mod@vec) | `Vec<T>` | raw allocation, `unsafe`, uninitialised slots, `Drop`, ZSTs, `macro_rules!` |
 //! | [`arc`] | `Arc<T>`, `Weak<T>` | atomics, memory ordering, `Send`/`Sync` by hand |
 //! | [`sync`] | `Mutex`, `Condvar`, a spin lock | `UnsafeCell`, guards, futex syscalls |
 //! | [`channel`] | `mpsc::channel`, `sync_channel` | composing primitives, disconnection via `Drop`, `!Sync` |
