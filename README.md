@@ -32,6 +32,7 @@ to study each step's diff next to its doc.
 | 6c | `rlox` | Tree-walking interpreter, `Rc` + `RefCell`, closures, `Result` as control flow, big stacks | [06c-rlox-tree-walker](docs/06c-rlox-tree-walker.md) |
 | 6d | `rlox` | Bytecode compiler + stack VM, `#[repr(u8)]`, backpatching, differential testing (NaN bug) | [06d-rlox-bytecode-vm](docs/06d-rlox-bytecode-vm.md) |
 | 6e | `rlox` | Call frames, closures via upvalues, `Rc<RefCell<_>>`, labelled loops, benchmarks vs CPython | [06e-rlox-closures-vm](docs/06e-rlox-closures-vm.md) |
+| 7a | [`ministd`](crates/ministd) | `Vec` from scratch: raw allocation, `unsafe` + `// SAFETY`, `Drop`, ZSTs, `macro_rules!`, Miri | [07a-ministd-vec](docs/07a-ministd-vec.md) |
 
 (Step 1, the Rust Book and Rustlings, is done outside this repo.)
 
@@ -69,5 +70,6 @@ crates/
   chat_server_tokio/   step 4b  async + tokio
   tcp_stack/           step 5   TUN, sans-IO TCP, socket API (+ scripts/)
   rlox/                step 6   Lox interpreter: lexer, parser, tree-walker, bytecode VM
+  ministd/             step 7   std from scratch: Vec, Arc, Mutex, channel, pool, executor, C++ FFI
 docs/                  one doc per step + ARCHITECTURE.md
 ```

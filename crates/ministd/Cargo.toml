@@ -1,0 +1,12 @@
+[package]
+name = "ministd"
+description = "Pieces of Rust's standard library written from scratch: Vec, Arc, Mutex, Condvar, channels, a thread pool and an async executor"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
