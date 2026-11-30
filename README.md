@@ -82,6 +82,15 @@ target/debug/tcp_echo 9000 &
 nc 10.0.0.2 9000
 ```
 
+### Try the key-value store
+
+```sh
+cargo run -p kvs -- set lang rust && cargo run -p kvs -- get lang
+cargo run -p kvs --bin kvs-server &                   # 127.0.0.1:4000
+cargo run -p kvs -- --server 127.0.0.1:4000 get lang
+cargo bench -p kvs                                    # criterion benchmarks
+```
+
 Each step's doc explains how to run its crate.
 
 ## Repository layout
@@ -96,5 +105,6 @@ crates/
   rlox/                step 6   Lox interpreter: lexer, parser, tree-walker, bytecode VM
   ministd/             step 7   std from scratch: Vec, Arc, Mutex, channel, pool, async executor
   ministd_ffi/         step 7g  C ABI for ministd + a C++ program using it
-docs/                  one doc per step + ARCHITECTURE.md
+  kvs/                 step 8   log-structured KV store: crash recovery, compaction, TCP server
+docs/                  one doc per step + STUDY_PLAN.md, ARCHITECTURE.md, CONCEPTS.md
 ```

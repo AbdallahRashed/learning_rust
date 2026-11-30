@@ -2,8 +2,9 @@
 
 This document describes everything built in this repo. Each step's own
 doc in this folder goes into detail, and [CONCEPTS.md](CONCEPTS.md) maps
-every Rust concept to the step that teaches it. There are four
-independent projects:
+every Rust concept to the step that teaches it, and
+[STUDY_PLAN.md](STUDY_PLAN.md) gives the order to learn them in. There
+are five independent projects:
 
 1. **Networking (steps 3–5):** packet parsing → TCP applications → our own
    TCP stack.
@@ -11,6 +12,8 @@ independent projects:
 3. **`rlox` (step 6):** a Lox interpreter with two back ends.
 4. **`ministd` (step 7):** std's core types rebuilt from scratch, then
    called from C++.
+5. **`kvs` (step 8):** a crash-safe, concurrent, networked key-value
+   store.
 
 ## 1. Networking: the big picture
 
@@ -89,6 +92,24 @@ tests/programs/*.lox (with // expect: comments) run on BOTH engines: differentia
 Every `unsafe` block has a `// SAFETY:` comment, and the whole crate runs
 under Miri (`cargo +nightly miri test -p ministd -p ministd_ffi`).
 
+## 5. `kvs`: a storage engine, bottom to top
+
+```text
+ kvs --server ADDR / KvClient ──TCP──► kvs-server (8d): tokio accept loop, task per connection,
+                                         │             length-prefixed frames, watch + JoinSet shutdown
+                                         │ spawn_blocking
+                                         ▼
+ kvs --dir DIR (CLI) ───────────────► KvStore (8c): Clone + Send + Sync handle = Arc<Shared>
+                                         ├── Mutex<Writer>   active segment, write_pos   (set/remove/compact)
+                                         └── RwLock<State>   index: key → (gen, offset, len),
+                                                             segments: gen → Arc<File>  (get: pread, no lock held)
+                                         │
+ on disk ────────────────────────────► 0000000002.log  0000000003.log …   append-only segments (8c)
+                                         record = crc32 | key_len | value_len | key | value  (8a)
+                                         open: replay all, repair a torn tail of the newest (8b)
+                                         compact: live values → gen+1, new active gen+2, delete oldest first (8c)
+```
+
 ## Crates
 
 | Crate | Kind | Depends on | Role |
@@ -101,6 +122,7 @@ under Miri (`cargo +nightly miri test -p ministd -p ministd_ffi`).
 | `rlox` | lib + bin | clap, anyhow (CLI only) | Lox: lexer, parser, tree-walker, bytecode VM |
 | `ministd` | lib + examples | libc | Vec, Arc, Mutex/Condvar, channels, thread pool, async executor |
 | `ministd_ffi` | cdylib + rlib | ministd | C ABI + header + C++ client |
+| `kvs` | lib + bins `kvs`, `kvs-server` | thiserror; anyhow + clap (bins); tokio (feature `network`, default) | Log-structured KV store, crash recovery, compaction, TCP server |
 
 ## How a byte travels through our TCP stack (step 5d)
 
@@ -156,4 +178,7 @@ under Miri (`cargo +nightly miri test -p ministd -p ministd_ffi`).
 | UB / race / leak detection | `cargo +nightly miri test -p ministd -p ministd_ffi` | nightly + Miri |
 | Compile-time guarantees | `compile_fail` doctests (e.g. `MutexGuard<Cell<_>>` must not be `Sync`) | nothing |
 | Cross-language | `crates/ministd_ffi/cpp/build_and_run.sh` (C++ under ASan + UBSan) | g++ |
+| Property-based (model) | `crates/kvs/tests/recovery.rs`: random op sequences vs a `BTreeMap`, shrunk on failure | nothing |
+| Crash simulation | `crates/kvs/tests/{recovery,compaction}.rs`: reopen the store cut at every byte / every intermediate compaction state | nothing |
+| Benchmarks | `cargo bench -p kvs` (criterion) | nothing |
 | End-to-end | `crates/tcp_stack/scripts/e2e.sh` (Linux TCP ↔ our TCP over tun0, optional `LOSS=N`) | Linux, `unshare`, Python 3 |

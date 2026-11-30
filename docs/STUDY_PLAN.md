@@ -158,15 +158,34 @@ What does `Pin` guarantee, and why does `Sleep` not care?
 
 ---
 
-## Phase 7: Storage and durability: `kvs` (step 8), ~1.5 weeks
+## Phase 7: Storage and durability: `kvs` (steps 8a–8d), ~1.5 weeks
 
-The capstone: files, crash safety, and professional testing techniques
-(property-based tests, crash simulation, criterion benchmarks). See the
-step 8 docs.
+The capstone. It reuses almost everything from earlier phases (binary
+formats from 3, error types from 2, locks from 4/7, tokio from 4b) and adds
+what they skipped: **files, crash safety, and professional testing
+techniques**.
+
+| Step | Focus | Builds on |
+|------|-------|-----------|
+| [8a](08a-kvs-log-format.md) | binary record format, `const fn` CRC table, `Result<Option<T>>`, `pread`, `thiserror` + `anyhow` | 3 (parsing untrusted bytes), 2a (errors) |
+| [8b](08b-kvs-crash-recovery.md) | torn tails vs corruption, `fsync` policy, rollback + poisoning, crash-at-every-byte test, proptest, disjoint borrows | 7c (poisoning), 6c (differential testing) |
+| [8c](08c-kvs-compaction-concurrency.md) | segments, crash-safe compaction, `Arc<Shared>` handle with `Mutex` + `RwLock`, lock order, TOCTOU, criterion, measuring contention | 4a, 7b, 7c |
+| [8d](08d-kvs-network-server.md) | async server + client, hand-written framing, `spawn_blocking` (measured), `watch` + `JoinSet` shutdown, cargo features, `#[non_exhaustive]` | 4b, 7f |
 
 **Prerequisites:** the Bitcask paper (6 pages, "Bitcask: A Log-Structured
 Hash Table for Fast Key/Value Data"); `std::fs::File`, `std::io::{Read,
-Write, Seek}`, `std::os::unix::fs::FileExt` docs.
+Write, Seek}`, `std::os::unix::fs::FileExt` docs; *Designing Data-Intensive
+Applications* ch. 3 (storage engines) if you want the bigger picture.
+**Rebuild:** `replay_segment` + `is_torn_tail` (8b/8c), then run
+`crash_at_every_byte_recovers_a_consistent_prefix`; and `compact_locked`,
+then run the `compaction` tests.
+**Self-check:** Why is a bad record at the end of the log repaired but one
+in the middle reported? What does `Ok(())` from `set` promise under each
+`Durability`? Why must the directory be fsynced after creating a file? Why
+must old segments be deleted oldest first? Which race in `remove` can Rust
+not catch, and why? Why don't read locks scale? What happened to `get`
+latency when the engine ran on the runtime thread instead of
+`spawn_blocking`?
 
 ---
 
