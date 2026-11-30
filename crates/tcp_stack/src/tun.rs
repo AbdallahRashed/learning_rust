@@ -6,13 +6,15 @@
 //!   kernel delivers to sockets ◄── tun0 ◄─write()── us (one IPv4 packet per write)
 //! ```
 //!
-//! This is the only place in the stack with `unsafe` code: one `ioctl` call
-//! to the C API. Everything else uses the safe [`Tun`] wrapper.
+//! This is the only place in the stack with `unsafe` code: one `ioctl`
+//! (plus one `poll`) call to the C API. Everything else uses the safe
+//! [`Tun`] wrapper.
 
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::time::Duration;
 
 /// An open TUN interface. Dropping it closes the file descriptor, and the
 /// kernel removes the interface if it isn't persistent.
@@ -96,5 +98,33 @@ impl Tun {
             ));
         }
         Ok(())
+    }
+
+    /// Wait up to `timeout` for a packet to arrive. `Ok(true)` means
+    /// `recv` won't block.
+    ///
+    /// This lets one thread wait for "a packet *or* the next timer
+    /// deadline", which is what the stack's event loop needs.
+    pub fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
+        let mut pfd = libc::pollfd {
+            fd: self.file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Round up, so a 0.5 ms deadline doesn't become a busy-loop of 0 ms polls.
+        let millis = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+        // SAFETY: `pfd` is a valid, initialised pollfd that outlives the call,
+        // and we pass nfds = 1, matching the single struct.
+        let rc = unsafe { libc::poll(&mut pfd, 1, millis) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            // A signal interrupted the wait: report "nothing yet".
+            return if err.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(err)
+            };
+        }
+        Ok(rc > 0)
     }
 }

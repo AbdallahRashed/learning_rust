@@ -6,12 +6,18 @@
 //! with plain function calls: no root, no TUN, no timing flakiness.
 //!
 //! ```text
-//!            ┌──────────── I/O shell (bin/tcp_echo.rs) ────────────┐
-//!  tun.recv ─► parse ─► conn.on_segment(&seg)                        │
+//!            ┌──────────── I/O shell (iface.rs) ───────────────────┐
+//!  tun.recv ─► parse ─► conn.on_segment(&seg, now)                   │
 //!            │          conn.read / conn.write / conn.close  (the app)
-//!            │          conn.poll_transmit() ─► build_packet ─► tun.send
+//!            │          conn.poll_timeout() → conn.on_timeout(now)   │
+//!            │          conn.poll_transmit(now) ─► build_packet ─► tun.send
 //!            └─────────────────────────────────────────────────────┘
 //! ```
+//!
+//! Time is an *input* too: every call that may start or stop a timer takes
+//! `now: Instant`, and the connection reports its next deadline via
+//! [`Connection::poll_timeout`]. Tests can then simulate seconds of
+//! retransmission backoff in microseconds.
 //!
 //! States (passive open only: we're a server):
 //!
@@ -26,7 +32,7 @@
 //!   FIN-WAIT-1 ── FIN / ACK ──► CLOSING                                  CLOSE-WAIT
 //!        │ ACK of FIN              │ ACK of FIN                               │ close() / FIN
 //!        ▼                         ▼                                          ▼
-//!   FIN-WAIT-2 ── FIN / ACK ──► TIME-WAIT ──(2·MSL, step 5d)──► CLOSED ◄── LAST-ACK
+//!   FIN-WAIT-2 ── FIN / ACK ──► TIME-WAIT ──(TIME_WAIT timer)──► CLOSED ◄── LAST-ACK
 //!                                                                 ACK of FIN
 //! ```
 //!
@@ -38,7 +44,7 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::SocketAddrV4;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use packet_parser::{TcpFlags, TcpOption, TcpSegment};
 
@@ -62,6 +68,19 @@ pub const RECV_CAPACITY: usize = u16::MAX as usize;
 /// Send buffer size: data written by the app but not yet acknowledged.
 pub const SEND_CAPACITY: usize = 64 * 1024;
 
+/// Retransmission timeout before we have any RTT measurement (RFC 6298 §2.1).
+pub const INITIAL_RTO: Duration = Duration::from_secs(1);
+/// Lower bound for the RTO. RFC 6298 says 1 s; Linux uses 200 ms, and so do we.
+pub const MIN_RTO: Duration = Duration::from_millis(200);
+pub const MAX_RTO: Duration = Duration::from_secs(60);
+/// Consecutive timeouts before we give up on the peer (`TimedOut`).
+pub const MAX_RETRANSMISSIONS: u32 = 8;
+/// How long TIME-WAIT lingers. Officially 2·MSL (Linux: 60 s); kept short
+/// here so demos don't leave connections around for a minute.
+pub const TIME_WAIT: Duration = Duration::from_secs(2);
+/// Clock granularity term `G` from RFC 6298.
+const CLOCK_GRANULARITY: Duration = Duration::from_millis(1);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     SynReceived,
@@ -82,13 +101,28 @@ pub enum State {
     Closed,
 }
 
+/// What [`Connection::on_timeout`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerEvent {
+    /// Unacknowledged data (or SYN-ACK/FIN) will be sent again.
+    Retransmit { attempt: u32, next_rto: Duration },
+    /// Too many retransmissions: the connection is closed with `TimedOut`.
+    GaveUp,
+    /// TIME-WAIT is over: the connection is closed.
+    TimeWaitOver,
+}
+
 /// Send sequence space (RFC 9293 §3.3.1).
 ///
 /// ```text
-///        una          nxt
-///   ──────┼────────────┼──────────────
-///   acked │ in flight  │ not yet sent
+///        una          nxt              max
+///   ──────┼────────────┼────────────────┼─────────
+///   acked │ in flight  │ (re)send next  │ never sent
 /// ```
+///
+/// `nxt == max` except after a timeout: go-back-N moves `nxt` back to
+/// `una` and sends everything again, while `max` still remembers the
+/// highest sequence number ever sent, so ACKs up to `max` stay valid.
 #[derive(Debug)]
 struct SendSpace {
     /// Initial send sequence number (our ISN).
@@ -97,6 +131,8 @@ struct SendSpace {
     una: Seq,
     /// Next sequence number to send.
     nxt: Seq,
+    /// One past the highest sequence number sent so far.
+    max: Seq,
     /// Peer's advertised receive window.
     wnd: u16,
     /// Largest payload we may put in one segment.
@@ -110,6 +146,46 @@ struct RecvSpace {
     irs: Seq,
     /// Next sequence number we expect. This is what we ACK.
     nxt: Seq,
+}
+
+/// Smoothed round-trip time and the retransmission timeout derived from it
+/// (RFC 6298).
+#[derive(Debug)]
+struct RttEstimator {
+    srtt: Option<Duration>,
+    rttvar: Duration,
+    rto: Duration,
+}
+
+impl RttEstimator {
+    fn new() -> Self {
+        Self {
+            srtt: None,
+            rttvar: Duration::ZERO,
+            rto: INITIAL_RTO,
+        }
+    }
+
+    fn sample(&mut self, rtt: Duration) {
+        let srtt = match self.srtt {
+            None => {
+                self.rttvar = rtt / 2;
+                rtt
+            }
+            Some(srtt) => {
+                // rttvar = 3/4·rttvar + 1/4·|srtt − rtt|;  srtt = 7/8·srtt + 1/8·rtt
+                self.rttvar = (self.rttvar * 3 + srtt.abs_diff(rtt)) / 4;
+                (srtt * 7 + rtt) / 8
+            }
+        };
+        self.srtt = Some(srtt);
+        self.rto = (srtt + (self.rttvar * 4).max(CLOCK_GRANULARITY)).clamp(MIN_RTO, MAX_RTO);
+    }
+
+    /// Exponential backoff after a timeout (RFC 6298 §5.5).
+    fn backoff(&mut self) {
+        self.rto = (self.rto * 2).min(MAX_RTO);
+    }
 }
 
 #[derive(Debug)]
@@ -126,12 +202,20 @@ pub struct Connection {
     fin_requested: bool,
     /// The peer sent FIN: `read` returns EOF once `incoming` is empty.
     peer_fin: bool,
-    /// The connection was aborted by a RST.
-    reset: bool,
+    /// Why the connection died, if it did abnormally (`ConnectionReset`
+    /// after a RST, `TimedOut` after too many retransmissions).
+    error: Option<io::ErrorKind>,
     /// We owe the peer an ACK (new data, a FIN, or a duplicate to answer).
     needs_ack: bool,
     /// A reset we owe the peer (e.g. for a bogus ACK during the handshake).
     pending_rst: Option<Segment>,
+    rtt: RttEstimator,
+    /// One segment being timed for an RTT sample: (its end seq, send time).
+    rtt_probe: Option<(Seq, Instant)>,
+    /// The retransmission deadline, or the end of TIME-WAIT.
+    timer: Option<Instant>,
+    /// Consecutive timeouts without progress.
+    retries: u32,
 }
 
 impl Connection {
@@ -163,6 +247,7 @@ impl Connection {
                 iss,
                 una: iss,
                 nxt: iss, // SYN-ACK not sent yet: poll_transmit sends it
+                max: iss,
                 wnd: syn.window(),
                 mss: peer_mss.min(OUR_MSS),
             },
@@ -174,9 +259,13 @@ impl Connection {
             outgoing: VecDeque::new(),
             fin_requested: false,
             peer_fin: false,
-            reset: false,
+            error: None,
             needs_ack: false,
             pending_rst: None,
+            rtt: RttEstimator::new(),
+            rtt_probe: None,
+            timer: None,
+            retries: 0,
         })
     }
 
@@ -189,6 +278,11 @@ impl Connection {
         self.snd.mss
     }
 
+    /// The current retransmission timeout.
+    pub fn rto(&self) -> Duration {
+        self.rtt.rto
+    }
+
     // ───────────────────────── application side ─────────────────────────
 
     /// Copy received data into `buf`, with the semantics of a non-blocking
@@ -197,10 +291,10 @@ impl Connection {
     /// - `Ok(n > 0)`: n bytes read
     /// - `Ok(0)`: end of stream (the peer sent FIN and everything was read)
     /// - `Err(WouldBlock)`: nothing to read yet
-    /// - `Err(ConnectionReset)`: the peer aborted the connection
+    /// - `Err(ConnectionReset | TimedOut)`: the connection died
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.reset {
-            return Err(io::ErrorKind::ConnectionReset.into());
+        if let Some(kind) = self.error {
+            return Err(kind.into());
         }
         if self.incoming.is_empty() {
             return if self.peer_fin || self.state == State::Closed {
@@ -228,8 +322,8 @@ impl Connection {
     /// Queue data for sending. Returns how many bytes were accepted
     /// (`Ok(0)` if the send buffer is full), or `BrokenPipe` after `close()`.
     pub fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.reset {
-            return Err(io::ErrorKind::ConnectionReset.into());
+        if let Some(kind) = self.error {
+            return Err(kind.into());
         }
         let open = matches!(
             self.state,
@@ -266,16 +360,16 @@ impl Connection {
 
     // ───────────────────────── network side ─────────────────────────
 
-    /// Process one incoming segment for this connection.
-    pub fn on_segment(&mut self, seg: &TcpSegment<'_>) {
+    /// Process one incoming segment for this connection, received at `now`.
+    pub fn on_segment(&mut self, seg: &TcpSegment<'_>, now: Instant) {
         let flags = seg.flags();
         if flags.rst() {
             // RFC 5961 §3: accept a reset only if its sequence number is
             // exactly the next one we expect. An off-path attacker would
             // have to guess all 32 bits.
             if Seq(seg.sequence_number()) == self.rcv.nxt {
-                self.state = State::Closed;
-                self.reset = true;
+                self.set_state(State::Closed, now);
+                self.error = Some(io::ErrorKind::ConnectionReset);
             }
             return;
         }
@@ -283,7 +377,7 @@ impl Connection {
         match self.state {
             State::Closed => return,
             State::SynReceived => {
-                self.on_segment_syn_received(seg);
+                self.on_segment_syn_received(seg, now);
                 if self.state != State::Established {
                     return;
                 }
@@ -309,7 +403,7 @@ impl Connection {
         if !flags.ack() {
             return; // every synchronized segment must carry ACK
         }
-        self.on_ack(Seq(seg.acknowledgment_number()), seg.window());
+        self.on_ack(Seq(seg.acknowledgment_number()), seg.window(), now);
 
         // 3. Payload. We only accept data that starts at (or before)
         // rcv.nxt. Out-of-order segments are dropped and we re-ACK; the
@@ -336,22 +430,24 @@ impl Connection {
             self.rcv.nxt += 1;
             self.peer_fin = true;
             self.needs_ack = true;
-            self.state = match self.state {
+            let next = match self.state {
                 State::Established => State::CloseWait,
                 State::FinWait1 => State::Closing, // simultaneous close
                 State::FinWait2 => State::TimeWait,
                 other => other,
             };
+            self.set_state(next, now);
         }
     }
 
-    fn on_segment_syn_received(&mut self, seg: &TcpSegment<'_>) {
+    fn on_segment_syn_received(&mut self, seg: &TcpSegment<'_>, now: Instant) {
         let flags = seg.flags();
         if flags.syn() && !flags.ack() {
             // The peer retransmitted its SYN, so our SYN-ACK was probably
             // lost. Rewind so poll_transmit sends it again.
             if Seq(seg.sequence_number()) == self.rcv.irs {
                 self.snd.nxt = self.snd.iss;
+                self.rtt_probe = None; // Karn: no RTT sample from a resend
             }
             return;
         }
@@ -360,11 +456,13 @@ impl Connection {
         }
 
         let ack = Seq(seg.acknowledgment_number());
-        if self.snd.nxt == self.snd.iss + 1 && ack == self.snd.nxt {
+        if self.snd.max == self.snd.iss + 1 && ack == self.snd.max {
             // The peer acknowledged our SYN. Handshake complete.
             self.snd.una = ack;
+            self.snd.nxt = ack;
             self.snd.wnd = seg.window();
-            self.state = State::Established;
+            self.ack_advanced(ack, now);
+            self.set_state(State::Established, now);
         } else {
             // RFC 9293 §3.10.7.4: an unacceptable ACK in SYN-RECEIVED is
             // answered with <SEQ=SEG.ACK><CTL=RST>.
@@ -393,25 +491,33 @@ impl Connection {
     }
 
     /// Process the ACK number and window of an acceptable segment.
-    fn on_ack(&mut self, ack: Seq, window: u16) {
-        if ack.after(self.snd.nxt) {
+    fn on_ack(&mut self, ack: Seq, window: u16, now: Instant) {
+        if ack.after(self.snd.max) {
             // Acknowledges something we never sent.
             self.needs_ack = true;
             return;
         }
+        if self.snd.nxt.before(ack) {
+            // After a go-back-N rewind, the peer may already have the
+            // segments we were about to resend. Skip ahead.
+            self.snd.nxt = ack;
+        }
         if self.snd.una.before(ack) {
-            let fin_acked = self.fin_in_flight() && ack == self.snd.nxt;
+            let fin_acked =
+                self.fin_sent() && (ack - self.snd.una) as usize == self.outgoing.len() + 1;
             let data_acked = ((ack - self.snd.una) as usize).min(self.outgoing.len());
             self.outgoing.drain(..data_acked);
             self.snd.una = ack;
+            self.ack_advanced(ack, now);
 
             if fin_acked {
-                self.state = match self.state {
+                let next = match self.state {
                     State::FinWait1 => State::FinWait2,
                     State::Closing => State::TimeWait,
                     State::LastAck => State::Closed,
                     other => other,
                 };
+                self.set_state(next, now);
             }
         }
         // Simplification: RFC 9293 only takes the window from segments that
@@ -419,24 +525,114 @@ impl Connection {
         self.snd.wnd = window;
     }
 
-    /// Our FIN is sent but not yet acknowledged.
-    fn fin_in_flight(&self) -> bool {
+    /// Bookkeeping when `snd.una` moves forward: RTT sample, timer restart.
+    fn ack_advanced(&mut self, ack: Seq, now: Instant) {
+        self.retries = 0;
+        if let Some((end, sent_at)) = self.rtt_probe
+            && end.before_or_eq(ack)
+        {
+            self.rtt.sample(now.saturating_duration_since(sent_at));
+            self.rtt_probe = None;
+        }
+        // RFC 6298 §5.2/5.3: stop the timer when everything is acknowledged,
+        // otherwise restart it for the remaining data.
+        self.timer = (self.snd.una != self.snd.max).then(|| now + self.rtt.rto);
+    }
+
+    /// All state changes go through here, so timers that depend on the
+    /// state are set in one place.
+    fn set_state(&mut self, next: State, now: Instant) {
+        if next == self.state {
+            return;
+        }
+        self.state = next;
+        match next {
+            State::TimeWait => self.timer = Some(now + TIME_WAIT),
+            State::Closed => self.timer = None,
+            _ => {}
+        }
+    }
+
+    /// Our FIN has been sent (at least once). Its sequence number is
+    /// `snd.una + outgoing.len()`.
+    fn fin_sent(&self) -> bool {
         matches!(
             self.state,
             State::FinWait1 | State::Closing | State::LastAck
-        ) && (self.snd.nxt - self.snd.una) as usize == self.outgoing.len() + 1
+        )
     }
 
     fn recv_window(&self) -> usize {
         RECV_CAPACITY - self.incoming.len()
     }
 
-    /// The next segment to send, if any. Call repeatedly until `None`.
+    // ───────────────────────── timers ─────────────────────────
+
+    /// When `on_timeout` should be called next, if ever.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        self.timer
+    }
+
+    /// Handle an expired timer: retransmit, give up, or end TIME-WAIT.
+    /// Returns what happened, for logging.
+    pub fn on_timeout(&mut self, now: Instant) -> Option<TimerEvent> {
+        match self.timer {
+            Some(deadline) if deadline <= now => self.timer = None,
+            _ => return None,
+        }
+        if self.state == State::TimeWait {
+            self.set_state(State::Closed, now);
+            return Some(TimerEvent::TimeWaitOver);
+        }
+        if self.snd.una == self.snd.max {
+            return None; // nothing outstanding
+        }
+        if self.retries >= MAX_RETRANSMISSIONS {
+            self.set_state(State::Closed, now);
+            self.error = Some(io::ErrorKind::TimedOut);
+            return Some(TimerEvent::GaveUp);
+        }
+        self.retries += 1;
+        self.rtt.backoff();
+        self.rtt_probe = None; // Karn's algorithm: never time a resent segment
+        // Go-back-N: resend everything from the oldest unacknowledged byte.
+        // `poll_transmit` regenerates the segments (SYN-ACK, data, FIN)
+        // from the buffers; nothing else needs to be remembered.
+        self.snd.nxt = self.snd.una;
+        Some(TimerEvent::Retransmit {
+            attempt: self.retries,
+            next_rto: self.rtt.rto,
+        })
+    }
+
+    // ───────────────────────── transmit ─────────────────────────
+
+    /// The next segment to send at `now`, if any. Call repeatedly until
+    /// `None`.
     ///
     /// What to send is computed from the connection state rather than
-    /// queued as events. A lost SYN-ACK is resent just by rewinding
-    /// `snd.nxt` (see `on_segment_syn_received`).
-    pub fn poll_transmit(&mut self) -> Option<Segment> {
+    /// queued as events. Retransmission (after `on_timeout`, or a lost
+    /// SYN-ACK) works by rewinding `snd.nxt` and letting this regenerate
+    /// the segments.
+    pub fn poll_transmit(&mut self, now: Instant) -> Option<Segment> {
+        let seg = self.next_segment()?;
+        if seg.seq_len() > 0 {
+            let end = seg.seq + seg.seq_len();
+            if self.snd.max.before(end) {
+                // New data: time it if nothing else is being timed.
+                if self.rtt_probe.is_none() && self.retries == 0 {
+                    self.rtt_probe = Some((end, now));
+                }
+                self.snd.max = end;
+            }
+            if self.timer.is_none() {
+                self.timer = Some(now + self.rtt.rto);
+            }
+        }
+        Some(seg)
+    }
+
+    fn next_segment(&mut self) -> Option<Segment> {
         if let Some(rst) = self.pending_rst.take() {
             return Some(rst);
         }
@@ -486,7 +682,9 @@ impl Connection {
             return Some(seg);
         }
 
-        if self.fin_requested && unsent == 0 && !self.fin_in_flight() {
+        // FIN goes out once all data is sent and the FIN itself isn't
+        // already counted in `snd.nxt`. After a rewind this resends it.
+        if self.fin_requested && in_flight as usize == self.outgoing.len() {
             let seg = self.segment(TcpFlags::FIN | TcpFlags::ACK, self.snd.nxt);
             self.snd.nxt += 1; // FIN uses a sequence number
             self.needs_ack = false;
@@ -555,6 +753,7 @@ pub fn generate_isn() -> Seq {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::Ipv4Addr;
+    use std::sync::LazyLock;
 
     use packet_parser::Ipv4Packet;
 
@@ -566,6 +765,18 @@ pub(crate) mod tests {
     pub const ISS: Seq = Seq(5000);
     pub const IRS: Seq = Seq(u32::MAX - 1); // the peer's ISN wraps right away
     const ACK: TcpFlags = TcpFlags::ACK;
+
+    /// A fixed "start of time" for the tests. `LazyLock` initialises a
+    /// static on first use; `Instant` has no const constructor.
+    static T0: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+    pub fn now() -> Instant {
+        *T0
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
     const FIN_ACK: TcpFlags = TcpFlags(TcpFlags::FIN.0 | TcpFlags::ACK.0);
 
     /// Bytes of a segment the *peer* sends to us, with a given window.
@@ -592,7 +803,11 @@ pub(crate) mod tests {
     }
 
     pub fn drain(conn: &mut Connection) -> Vec<Segment> {
-        std::iter::from_fn(|| conn.poll_transmit()).collect()
+        drain_at(conn, now())
+    }
+
+    pub fn drain_at(conn: &mut Connection, t: Instant) -> Vec<Segment> {
+        std::iter::from_fn(|| conn.poll_transmit(t)).collect()
     }
 
     /// A connection that has completed the handshake.
@@ -600,7 +815,7 @@ pub(crate) mod tests {
         let mut conn =
             Connection::accept(&tcp(&peer(IRS, Seq(0), TcpFlags::SYN, b"")), ISS).unwrap();
         drain(&mut conn);
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"")), now());
         assert_eq!(conn.state(), State::Established);
         conn
     }
@@ -630,7 +845,7 @@ pub(crate) mod tests {
         assert_eq!(syn_ack.ack, Seq(u32::MAX), "IRS + 1, no wrap yet");
         assert_eq!(syn_ack.mss, Some(OUR_MSS));
 
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"")), now());
         assert_eq!(conn.state(), State::Established);
         assert!(
             drain(&mut conn).is_empty(),
@@ -651,7 +866,7 @@ pub(crate) mod tests {
         let mut conn = Connection::accept(&tcp(&syn), ISS).unwrap();
         let first = drain(&mut conn);
 
-        conn.on_segment(&tcp(&syn)); // our SYN-ACK was "lost"
+        conn.on_segment(&tcp(&syn), now()); // our SYN-ACK was "lost"
         assert_eq!(drain(&mut conn), first);
         assert_eq!(conn.state(), State::SynReceived);
     }
@@ -661,7 +876,7 @@ pub(crate) mod tests {
         let mut conn =
             Connection::accept(&tcp(&peer(IRS, Seq(0), TcpFlags::SYN, b"")), ISS).unwrap();
         drain(&mut conn);
-        conn.on_segment(&tcp(&peer(IRS + 1, Seq(1234), ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, Seq(1234), ACK, b"")), now());
 
         let out = drain(&mut conn);
         assert_eq!(out.len(), 1);
@@ -672,9 +887,9 @@ pub(crate) mod tests {
     #[test]
     fn rst_must_match_rcv_nxt_exactly() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer(IRS + 2, Seq(0), TcpFlags::RST, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 2, Seq(0), TcpFlags::RST, b"")), now());
         assert_eq!(conn.state(), State::Established, "off-by-one RST ignored");
-        conn.on_segment(&tcp(&peer(IRS + 1, Seq(0), TcpFlags::RST, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, Seq(0), TcpFlags::RST, b"")), now());
         assert_eq!(conn.state(), State::Closed);
         let err = conn.read(&mut [0; 8]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
@@ -706,7 +921,7 @@ pub(crate) mod tests {
         );
 
         // IRS + 1 = u32::MAX, so "hello" occupies MAX, 0, 1, 2, 3.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"hello")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"hello")), now());
         let out = drain(&mut conn);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].ack, Seq(4), "ack wrapped past zero");
@@ -718,13 +933,13 @@ pub(crate) mod tests {
     #[test]
     fn duplicates_and_gaps_are_acked_but_not_delivered() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")), now());
         drain(&mut conn);
 
         // exact duplicate
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")), now());
         // segment after a gap (bytes IRS+4..IRS+6 are missing)
-        conn.on_segment(&tcp(&peer(IRS + 7, ISS + 1, ACK, b"xyz")));
+        conn.on_segment(&tcp(&peer(IRS + 7, ISS + 1, ACK, b"xyz")), now());
 
         let out = drain(&mut conn);
         assert_eq!(out.len(), 1, "one ACK answers both");
@@ -735,8 +950,8 @@ pub(crate) mod tests {
     #[test]
     fn overlapping_retransmission_is_trimmed() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")));
-        conn.on_segment(&tcp(&peer(IRS + 2, ISS + 1, ACK, b"bcdef")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, ACK, b"abc")), now());
+        conn.on_segment(&tcp(&peer(IRS + 2, ISS + 1, ACK, b"bcdef")), now());
         assert_eq!(read_all(&mut conn), b"abcdef");
     }
 
@@ -758,7 +973,7 @@ pub(crate) mod tests {
         assert_eq!(sent, data);
 
         // The peer acknowledges the first two segments.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 2801, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 2801, ACK, b"")), now());
         assert_eq!(conn.outgoing.len(), 1200);
         assert_eq!(conn.snd.una, ISS + 2801);
         assert!(drain(&mut conn).is_empty(), "nothing new to send");
@@ -767,14 +982,14 @@ pub(crate) mod tests {
     #[test]
     fn never_sends_more_than_the_peer_window() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer_win(IRS + 1, ISS + 1, ACK, b"", 1000)));
+        conn.on_segment(&tcp(&peer_win(IRS + 1, ISS + 1, ACK, b"", 1000)), now());
         conn.write(&[7; 3000]).unwrap();
         let out = drain(&mut conn);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].payload.len(), 1000);
 
         // Window opens after the peer reads: the rest flows.
-        conn.on_segment(&tcp(&peer_win(IRS + 1, ISS + 1001, ACK, b"", 5000)));
+        conn.on_segment(&tcp(&peer_win(IRS + 1, ISS + 1001, ACK, b"", 5000)), now());
         let sizes: Vec<usize> = drain(&mut conn).iter().map(|s| s.payload.len()).collect();
         assert_eq!(sizes, [1400, 600]);
     }
@@ -794,7 +1009,7 @@ pub(crate) mod tests {
     #[test]
     fn passive_close_peer_first() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"bye")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"bye")), now());
         assert_eq!(conn.state(), State::CloseWait);
         let out = drain(&mut conn);
         assert_eq!(out[0].ack, IRS + 5, "3 bytes + FIN acknowledged");
@@ -814,7 +1029,7 @@ pub(crate) mod tests {
             io::ErrorKind::BrokenPipe
         );
 
-        conn.on_segment(&tcp(&peer(IRS + 5, ISS + 4, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 5, ISS + 4, ACK, b"")), now());
         assert_eq!(conn.state(), State::Closed);
     }
 
@@ -829,13 +1044,13 @@ pub(crate) mod tests {
         assert_eq!(conn.state(), State::FinWait1);
 
         // ACK of data only: still waiting for the FIN's ACK.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 5, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 5, ACK, b"")), now());
         assert_eq!(conn.state(), State::FinWait1);
         // ACK of FIN.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 6, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 6, ACK, b"")), now());
         assert_eq!(conn.state(), State::FinWait2);
         // Peer's FIN.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 6, FIN_ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 6, FIN_ACK, b"")), now());
         assert_eq!(conn.state(), State::TimeWait);
         let out = drain(&mut conn);
         assert_eq!((out[0].flags, out[0].ack), (ACK, IRS + 2));
@@ -849,20 +1064,149 @@ pub(crate) mod tests {
         assert_eq!(conn.state(), State::FinWait1);
 
         // Their FIN crosses ours: it does not acknowledge our FIN yet.
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"")), now());
         assert_eq!(conn.state(), State::Closing);
-        conn.on_segment(&tcp(&peer(IRS + 2, ISS + 2, ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 2, ISS + 2, ACK, b"")), now());
         assert_eq!(conn.state(), State::TimeWait);
     }
 
     #[test]
     fn retransmitted_fin_is_re_acked() {
         let mut conn = established();
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"")));
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"")), now());
         drain(&mut conn);
-        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b""))); // our ACK was lost
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1, FIN_ACK, b"")), now()); // our ACK was lost
         let out = drain(&mut conn);
         assert_eq!((out.len(), out[0].ack), (1, IRS + 2));
         assert_eq!(conn.state(), State::CloseWait);
+    }
+
+    // ── timers and retransmission (step 5d) ──
+
+    #[test]
+    fn rtt_estimator_follows_rfc6298() {
+        let mut rtt = RttEstimator::new();
+        assert_eq!(rtt.rto, INITIAL_RTO);
+        rtt.sample(ms(100)); // first sample: srtt = R, rttvar = R/2
+        assert_eq!(rtt.rto, ms(100) + ms(50) * 4);
+        rtt.sample(ms(200)); // rttvar = (3·50 + 100)/4, srtt = (7·100 + 200)/8
+        assert_eq!(rtt.rto, Duration::from_micros(112_500 + 4 * 62_500));
+        rtt.backoff();
+        assert_eq!(rtt.rto, Duration::from_micros(2 * 362_500));
+        rtt.sample(Duration::ZERO);
+        assert!(rtt.rto >= MIN_RTO, "clamped to the minimum");
+    }
+
+    #[test]
+    fn lost_segments_are_resent_after_the_rto() {
+        let mut conn = established();
+        let t0 = now();
+        conn.write(&[1; 3000]).unwrap();
+        let first = drain_at(&mut conn, t0);
+        assert_eq!(first.len(), 3);
+        assert_eq!(conn.poll_timeout(), Some(t0 + conn.rto()));
+
+        // Only the first segment arrives; its ACK restarts the timer.
+        let t1 = t0 + ms(10);
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 1401, ACK, b"")), t1);
+        let deadline = t1 + conn.rto();
+        assert_eq!(conn.poll_timeout(), Some(deadline));
+
+        conn.on_timeout(deadline - ms(1));
+        assert!(drain_at(&mut conn, deadline).is_empty(), "too early");
+
+        let rto_before = conn.rto();
+        conn.on_timeout(deadline);
+        let resent = drain_at(&mut conn, deadline);
+        assert_eq!(
+            resent,
+            first[1..],
+            "the two unacknowledged segments, byte for byte"
+        );
+        assert_eq!(conn.rto(), rto_before * 2, "exponential backoff");
+        assert_eq!(conn.poll_timeout(), Some(deadline + conn.rto()));
+
+        // Everything acknowledged: the timer stops.
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 3001, ACK, b"")), deadline + ms(5));
+        assert_eq!(conn.poll_timeout(), None);
+    }
+
+    #[test]
+    fn ack_of_pre_timeout_data_skips_the_resend() {
+        let mut conn = established();
+        conn.write(&[1; 3000]).unwrap();
+        drain(&mut conn);
+        let t = conn.poll_timeout().unwrap();
+        conn.on_timeout(t); // rewinds snd.nxt to snd.una
+
+        // The original segments did arrive; only the ACK was slow.
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 3001, ACK, b"")), t);
+        assert!(drain_at(&mut conn, t).is_empty(), "nothing left to resend");
+        assert_eq!(conn.poll_timeout(), None);
+    }
+
+    #[test]
+    fn syn_ack_is_retried_with_backoff_then_gives_up() {
+        let syn = peer(IRS, Seq(0), TcpFlags::SYN, b"");
+        let mut conn = Connection::accept(&tcp(&syn), ISS).unwrap();
+        let mut t = now();
+        let syn_ack = drain_at(&mut conn, t);
+
+        let mut gaps = Vec::new();
+        for attempt in 1..=MAX_RETRANSMISSIONS {
+            let next = conn.poll_timeout().unwrap();
+            gaps.push((next - t).as_secs());
+            t = next;
+            assert!(matches!(
+                conn.on_timeout(t),
+                Some(TimerEvent::Retransmit { attempt: a, .. }) if a == attempt
+            ));
+            assert_eq!(drain_at(&mut conn, t), syn_ack);
+        }
+        assert_eq!(
+            gaps,
+            [1, 2, 4, 8, 16, 32, 60, 60],
+            "doubling, capped at MAX_RTO"
+        );
+
+        let last = conn.poll_timeout().unwrap();
+        assert_eq!(conn.on_timeout(last), Some(TimerEvent::GaveUp));
+        assert_eq!(conn.state(), State::Closed);
+        assert_eq!(
+            conn.read(&mut [0; 4]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn lost_fin_is_resent() {
+        let mut conn = established();
+        conn.close();
+        let fin = drain(&mut conn);
+        conn.on_timeout(conn.poll_timeout().unwrap());
+        assert_eq!(drain(&mut conn), fin);
+        assert_eq!(conn.state(), State::FinWait1);
+    }
+
+    #[test]
+    fn time_wait_ends_after_its_timer() {
+        let mut conn = established();
+        conn.close();
+        drain(&mut conn);
+        let t = now() + ms(50);
+        conn.on_segment(&tcp(&peer(IRS + 1, ISS + 2, FIN_ACK, b"")), t);
+        assert_eq!(conn.state(), State::TimeWait);
+        assert_eq!(conn.poll_timeout(), Some(t + TIME_WAIT));
+
+        assert_eq!(
+            conn.on_timeout(t + TIME_WAIT),
+            Some(TimerEvent::TimeWaitOver)
+        );
+        assert_eq!(conn.state(), State::Closed);
+        assert_eq!(
+            conn.read(&mut [0; 4]).unwrap(),
+            0,
+            "clean close is EOF, not an error"
+        );
     }
 }

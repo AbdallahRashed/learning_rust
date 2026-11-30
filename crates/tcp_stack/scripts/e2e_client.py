@@ -39,7 +39,7 @@ def recv_until_eof(sock):
 
 
 def small_echo():
-    with socket.create_connection(ADDR, timeout=5) as s:
+    with socket.create_connection(ADDR, timeout=30) as s:
         s.sendall(b"hello tcp\n")
         check("small echo", recv_exactly(s, 10) == b"hello tcp\n")
 
@@ -47,7 +47,7 @@ def small_echo():
 def half_close():
     # shutdown(SHUT_WR) sends FIN; the server must still deliver everything,
     # then close its side, so we see EOF.
-    with socket.create_connection(ADDR, timeout=5) as s:
+    with socket.create_connection(ADDR, timeout=30) as s:
         s.sendall(b"last words")
         s.shutdown(socket.SHUT_WR)
         check("half-close then EOF", recv_until_eof(s) == b"last words")
@@ -56,7 +56,7 @@ def half_close():
 def bulk(size):
     payload = os.urandom(size)
     received = bytearray()
-    with socket.create_connection(ADDR, timeout=10) as s:
+    with socket.create_connection(ADDR, timeout=60) as s:
         # Read concurrently: echo means the server can't accept more than it
         # can send back, so a client that only writes would stall (by design).
         reader = threading.Thread(target=lambda: received.extend(recv_until_eof(s)))
@@ -67,14 +67,14 @@ def bulk(size):
         reader.join()
         secs = time.monotonic() - start
     mib = size / (1 << 20)
-    check(f"{mib:g} MiB round trip", bytes(received) == payload, f"{mib / secs:.1f} MiB/s")
+    check(f"{mib:g} MiB round trip", bytes(received) == payload, f"{secs:.2f} s, {mib / secs:.2f} MiB/s")
 
 
 def concurrent(n):
     oks = []
 
     def one(i):
-        with socket.create_connection(ADDR, timeout=5) as s:
+        with socket.create_connection(ADDR, timeout=30) as s:
             msg = f"client {i} says hi\n".encode() * 50
             s.sendall(msg)
             oks.append(recv_exactly(s, len(msg)) == msg)
@@ -89,7 +89,7 @@ def concurrent(n):
 
 def refused():
     try:
-        socket.create_connection(("10.0.0.2", 9001), timeout=5).close()
+        socket.create_connection(("10.0.0.2", 9001), timeout=30).close()
         check("closed port refused", False, "connected?!")
     except ConnectionRefusedError:
         check("closed port refused", True)
